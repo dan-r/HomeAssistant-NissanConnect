@@ -429,6 +429,11 @@ class KamereonSession:
             raise RuntimeError('No access token set, you need to log in first.')
         return self._oauth
 
+    def drop_idle_connections(self):
+        """Close the pooled connections, so the next request opens a new one."""
+        if self._oauth is not None:
+            self._oauth.close()
+
     @property
     def user_id(self):
         if not self._user_id:
@@ -579,6 +584,10 @@ class Vehicle:
     def _post(self, url, data=None, headers=None):
         # POSTs act on the car (horn, climate, charging, wake-ups). A timeout
         # does not mean the command was not delivered, so never resend it.
+        # With a single attempt it must not go out on a pooled connection:
+        # the gateway resets the ones that sat idle since the last fetch, and
+        # the command would fail without having been sent.
+        self.session.drop_idle_connections()
         return self._request('POST', url, headers=headers, data=data, max_retries=1)
 
     def refresh(self):
