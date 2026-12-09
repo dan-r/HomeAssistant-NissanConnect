@@ -6,6 +6,19 @@ from .kamereon import NCISession, NissanAuthError, redact_vin
 from .coordinator import KamereonFetchCoordinator, KamereonPollCoordinator, StatisticsCoordinator
 from .const import *
 
+# Import the platforms with the integration, which Home Assistant imports in
+# the executor. Otherwise async_forward_entry_setups imports them on its own,
+# and if that import fails in the executor (a concurrent import race at
+# startup) Home Assistant retries it in the event loop and warns about a
+# blocking import_module call.
+from . import (  # noqa: F401,E402
+    binary_sensor,
+    button,
+    climate,
+    device_tracker,
+    sensor,
+)
+
 _LOGGER = logging.getLogger(__name__)
 
 
