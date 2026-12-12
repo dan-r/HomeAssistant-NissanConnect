@@ -684,3 +684,22 @@ def test_refresh_still_raises_auth_errors_from_hvac_refresh(requests_mock):
                       side_effect=NissanAuthError("Invalid credentials")):
         with pytest.raises(NissanAuthError):
             vehicle.refresh()
+
+
+def test_refresh_survives_a_rejected_location_refresh(requests_mock):
+    vehicle = _ice_vehicle(requests_mock)
+    vehicle.features.append(Feature.MY_CAR_FINDER)
+
+    with patch.object(vehicle, "refresh_location", side_effect=ValueError("forbidden")), \
+            patch.object(vehicle, "refresh_battery_status") as battery:
+        vehicle.refresh()
+
+    battery.assert_called_once_with()
+
+
+def test_refresh_still_raises_auth_errors_from_location_refresh(requests_mock):
+    vehicle = _ice_vehicle(requests_mock)
+
+    with patch.object(vehicle, "refresh_location", side_effect=NissanAuthError("expired")):
+        with pytest.raises(NissanAuthError):
+            vehicle.refresh()

@@ -582,7 +582,14 @@ class Vehicle:
         return self._request('POST', url, headers=headers, data=data, max_retries=1)
 
     def refresh(self):
-        self.refresh_location()
+        # As in fetch_all, a refused location (privacy mode, or a car without
+        # that service) must not stop the rest of the refresh.
+        try:
+            self.refresh_location()
+        except NissanAuthError:
+            raise
+        except Exception as error:
+            _LOGGER.warning("refresh_location failed for #%s: %s", self.vin[-3:], error)
         self.refresh_battery_status()
         # Also ask the car to report its climate state. Without
         # this, a climate session that ends on its own is never picked up and
