@@ -684,3 +684,16 @@ def test_refresh_still_raises_auth_errors_from_hvac_refresh(requests_mock):
                       side_effect=NissanAuthError("Invalid credentials")):
         with pytest.raises(NissanAuthError):
             vehicle.refresh()
+
+
+def test_lock_status_missing_from_the_response_is_not_reported_as_locked(requests_mock):
+    vehicle = _ice_vehicle(requests_mock)
+    vehicle.features.append(Feature.LOCK_STATUS_CHECK)
+    requests_mock.get(
+        "{}v1/cars/{}/lock-status".format(vehicle.session.settings["car_adapter_base_url"], vehicle.vin),
+        json={"data": {"attributes": {"lastUpdateTime": "2026-01-01T12:00:00Z"}}},
+    )
+
+    vehicle.fetch_lock_status()
+
+    assert vehicle.lock_status is None
