@@ -312,7 +312,9 @@ class StatisticSensor(KamereonEntity, SensorEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        if self.coordinator.data is None or self.vehicle.vin not in self.coordinator.data:
+        if self._key not in (self.coordinator.data or {}).get(self.vehicle.vin, {}):
+            self._state = None
+            self.async_write_ha_state()
             return
 
         summary = self.coordinator.data[self.vehicle.vin][self._key]
