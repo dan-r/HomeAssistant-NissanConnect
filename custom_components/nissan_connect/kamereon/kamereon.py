@@ -1155,10 +1155,15 @@ class Vehicle:
                 'end': end.isoformat()
             }
         )
+        if not 200 <= resp.status_code < 300:
+            raise ValueError(f"Trip history request failed with HTTP {resp.status_code}")
         body = resp.json()
         if 'errors' in body:
             raise ValueError(body['errors'])
-        return [TripSummary(s, self.vin) for s in body['data']['attributes']['summaries']]
+        summaries = body['data']['attributes']['summaries']
+        if not isinstance(summaries, list):
+            raise ValueError("Trip summaries must be a list")
+        return [TripSummary(s, self.vin) for s in summaries]
 
     def fetch_notifications(
             self,

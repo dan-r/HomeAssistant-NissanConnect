@@ -788,3 +788,32 @@ def test_refresh_still_raises_auth_errors_from_hvac_refresh(requests_mock):
                       side_effect=NissanAuthError("Invalid credentials")):
         with pytest.raises(NissanAuthError):
             vehicle.refresh()
+
+
+@pytest.mark.parametrize("status", [302, 403, 500])
+def test_trip_history_rejects_http_errors_even_with_empty_summaries(requests_mock, status):
+    vehicle = _vehicle(requests_mock)
+    history = requests_mock.get(f"{CAR_BASE_URL}v1/cars/TEST-VIN/trip-history",
+                                status_code=status, json={"data": {"attributes": {"summaries": []}}})
+
+    with pytest.raises(ValueError, match=f"HTTP {status}"):
+        vehicle.fetch_trip_histories()
+    assert history.call_count == 1
+
+
+@pytest.mark.parametrize("summaries", [None, {}, ""])
+def test_trip_history_rejects_non_list_summaries(requests_mock, summaries):
+    vehicle = _vehicle(requests_mock)
+    requests_mock.get(f"{CAR_BASE_URL}v1/cars/TEST-VIN/trip-history",
+                      json={"data": {"attributes": {"summaries": summaries}}})
+
+    with pytest.raises(ValueError, match="summaries"):
+        vehicle.fetch_trip_histories()
+
+
+def test_trip_history_accepts_an_empty_list(requests_mock):
+    vehicle = _vehicle(requests_mock)
+    requests_mock.get(f"{CAR_BASE_URL}v1/cars/TEST-VIN/trip-history",
+                      json={"data": {"attributes": {"summaries": []}}})
+
+    assert vehicle.fetch_trip_histories() == []
