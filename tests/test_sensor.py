@@ -1,7 +1,7 @@
 import pytest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
-from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import (
     PERCENTAGE, UnitOfLength, UnitOfVolume)
 from custom_components.nissan_connect.kamereon import ChargingSpeed, Feature
@@ -17,6 +17,7 @@ from custom_components.nissan_connect.sensor import (
     FuelRangeSensor,
     FuelQuantitySensor,
     FuelLevelSensor,
+    StatisticSensor,
     async_setup_entry
 )
 
@@ -201,3 +202,32 @@ async def test_ev_does_not_gain_fuel_sensors(mock_hass, mock_config,
 
     keys = {e._attr_translation_key for e in mock_async_add_entities.call_args[0][0]}
     assert not {'fuel_range', 'fuel_quantity', 'fuel_level'} & keys
+
+
+def _statistic_sensor(summaries, func, **kwargs):
+    vehicle = MagicMock(vin="VIN")
+    coordinator = MagicMock(data={"VIN": {"daily": summaries}})
+    sensor = StatisticSensor(coordinator, vehicle, "daily", func, "daily_distance", "mdi:map",
+                             SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 0, **kwargs)
+    sensor.async_write_ha_state = MagicMock()
+    sensor._handle_coordinator_update()
+    return sensor
+
+
+def test_statistic_totals_support_long_term_statistics():
+    sensor = _statistic_sensor([], lambda x: x.total_distance)
+
+    assert sensor.state_class == SensorStateClass.TOTAL_INCREASING
+    assert sensor.native_value == 0
+
+
+def test_statistic_ratio_without_trips_is_unknown():
+    sensor = _statistic_sensor([], lambda x: x, state_class=SensorStateClass.MEASUREMENT)
+
+    assert sensor.native_value is None
+
+
+def test_statistic_that_cannot_be_computed_is_unknown_not_zero():
+    sensor = _statistic_sensor([MagicMock()], lambda x: 1 / 0)
+
+    assert sensor.native_value is None
