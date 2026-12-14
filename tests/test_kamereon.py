@@ -1,5 +1,10 @@
 import base64
 import hashlib
+import re
+import socket
+import struct
+import threading
+import time
 from urllib.parse import parse_qs, urlparse
 from oauthlib.oauth2 import TokenExpiredError
 from unittest.mock import patch
@@ -7,7 +12,7 @@ from unittest.mock import patch
 import pytest
 import requests
 
-from custom_components.nissan_connect.kamereon import Feature, NCISession, NissanAuthError
+from custom_components.nissan_connect.kamereon import Feature, HVACAction, NCISession, NissanAuthError
 from custom_components.nissan_connect.kamereon.kamereon import REQUEST_TIMEOUT
 
 
@@ -515,6 +520,105 @@ def test_car_command_is_not_resent_after_a_timeout(requests_mock):
     assert [r.path for r in requests_mock.request_history if "horn-lights" in r.path] == [
         "/car-adapter/v1/cars/test-vin/actions/horn-lights",
     ]
+
+
+class _ResettingGateway:
+    """A local server that resets a connection the second time it is used.
+
+    The real gateway does this to a keep-alive connection that has sat idle
+    for about five minutes: it does not close it, it resets it when the next
+    request arrives.
+    """
+
+    def __init__(self):
+        self.requests = []
+        self.resets = 0
+        self._connections = []
+        self._threads = []
+        self._server = socket.socket()
+        self._server.bind(("127.0.0.1", 0))
+        self._server.listen()
+        self.base_url = "http://127.0.0.1:%d/" % self._server.getsockname()[1]
+        self._start(self._accept)
+
+    def _start(self, target, *args):
+        thread = threading.Thread(target=target, args=args)
+        self._threads.append(thread)
+        thread.start()
+
+    def _accept(self):
+        while True:
+            try:
+                connection, _ = self._server.accept()
+            except OSError:
+                return
+            self._connections.append(connection)
+            self._start(self._serve, connection)
+
+    def _serve(self, connection):
+        received = b""
+        while b"\r\n\r\n" not in received:
+            chunk = connection.recv(65536)
+            if not chunk:
+                return
+            received += chunk
+        head, _, body = received.partition(b"\r\n\r\n")
+        length = re.search(rb"(?i)\r\ncontent-length: *(\d+)", head)
+        while length and len(body) < int(length.group(1)):
+            body += connection.recv(65536)
+        method, path, _ = head.split(b"\r\n", 1)[0].decode().split(" ")
+        self.requests.append((method, path))
+        connection.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            b"Content-Length: 2\r\n\r\n{}")
+        if connection.recv(1, socket.MSG_PEEK):
+            self.resets += 1
+            time.sleep(0.2)  # let the whole request arrive before the reset
+            connection.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            connection.close()
+
+    def close(self):
+        for open_socket in [self._server, *self._connections]:
+            try:
+                open_socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        for thread in self._threads:
+            thread.join()
+        for open_socket in [self._server, *self._connections]:
+            open_socket.close()
+
+
+@pytest.fixture
+def resetting_gateway(socket_enabled):
+    gateway = _ResettingGateway()
+    yield gateway
+    gateway.close()
+
+
+def test_car_command_is_sent_on_a_new_connection(
+        requests_mock, resetting_gateway, monkeypatch):
+    """A command is sent once, so it must not meet a connection the gateway dropped."""
+    monkeypatch.setenv("OAUTHLIB_INSECURE_TRANSPORT", "1")
+    vehicle = _vehicle(requests_mock, model="LEAF")
+    vehicle.features.append(Feature.CLIMATE_ON_OFF)
+    base_url = resetting_gateway.base_url
+    monkeypatch.setitem(vehicle.session.settings, "car_adapter_base_url", base_url)
+    requests_mock.register_uri(
+        "GET", re.compile(re.escape(base_url)), real_http=True)
+    requests_mock.register_uri(
+        "POST", re.compile(re.escape(base_url)), real_http=True)
+
+    # A fetch leaves a kept-alive connection in the pool.
+    vehicle._get(f"{base_url}v1/cars/{vehicle.vin}/hvac-status")
+    vehicle.set_hvac_status(HVACAction.START, 20)
+
+    assert resetting_gateway.requests == [
+        ("GET", f"/v1/cars/{vehicle.vin}/hvac-status"),
+        ("POST", f"/v1/cars/{vehicle.vin}/actions/hvac-start"),
+    ]
+    assert resetting_gateway.resets == 0
 
 
 def test_persistent_401_is_not_retried(requests_mock):
