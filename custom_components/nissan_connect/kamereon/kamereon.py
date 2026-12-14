@@ -429,6 +429,11 @@ class KamereonSession:
             raise RuntimeError('No access token set, you need to log in first.')
         return self._oauth
 
+    def drop_idle_connections(self):
+        """Close the pooled connections, so the next request opens a new one."""
+        if self._oauth is not None:
+            self._oauth.close()
+
     @property
     def user_id(self):
         if not self._user_id:
@@ -579,6 +584,10 @@ class Vehicle:
     def _post(self, url, data=None, headers=None):
         # POSTs act on the car (horn, climate, charging, wake-ups). A timeout
         # does not mean the command was not delivered, so never resend it.
+        # With a single attempt it must not go out on a pooled connection:
+        # the gateway resets the ones that sat idle since the last fetch, and
+        # the command would fail without having been sent.
+        self.session.drop_idle_connections()
         return self._request('POST', url, headers=headers, data=data, max_retries=1)
 
     def refresh(self):
@@ -722,7 +731,8 @@ class Vehicle:
         self.door_status[Door.REAR_LEFT] = LockStatus(lock_data.get('doorStatusRearLeft', LockStatus.CLOSED))
         self.door_status[Door.REAR_RIGHT] = LockStatus(lock_data.get('doorStatusRearRight', LockStatus.CLOSED))
         self.door_status[Door.HATCH] = LockStatus(lock_data.get('hatchStatus', LockStatus.CLOSED))
-        self.lock_status = LockStatus(lock_data.get('lockStatus', LockStatus.LOCKED))
+        lock_status = lock_data.get('lockStatus')
+        self.lock_status = LockStatus(lock_status) if lock_status else None
         self.lock_status_last_updated = datetime.datetime.fromisoformat(lock_data['lastUpdateTime'].replace('Z','+00:00'))
 
     def refresh_hvac_status(self):
@@ -1153,10 +1163,15 @@ class Vehicle:
                 'end': end.isoformat()
             }
         )
+        if not 200 <= resp.status_code < 300:
+            raise ValueError(f"Trip history request failed with HTTP {resp.status_code}")
         body = resp.json()
         if 'errors' in body:
             raise ValueError(body['errors'])
-        return [TripSummary(s, self.vin) for s in body['data']['attributes']['summaries']]
+        summaries = body['data']['attributes']['summaries']
+        if not isinstance(summaries, list):
+            raise ValueError("Trip summaries must be a list")
+        return [TripSummary(s, self.vin) for s in summaries]
 
     def fetch_notifications(
             self,

@@ -1,8 +1,10 @@
 import logging
 
+from calendar import monthrange
 from datetime import timedelta
 from time import time
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.util import dt as dt_util
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from .const import DOMAIN, DATA_VEHICLES, DEFAULT_INTERVAL_POLL, DEFAULT_INTERVAL_CHARGING, DEFAULT_INTERVAL_STATISTICS, DEFAULT_INTERVAL_FETCH, DATA_COORDINATOR_FETCH, DATA_COORDINATOR_POLL
 from .kamereon import Feature, PluggedStatus, ChargingStatus, Period, NissanAuthError, redact_vin
@@ -183,4 +185,22 @@ class StatisticsCoordinator(VehicleCoordinator):
 
         await self._async_update_vehicles(fetch)
 
+        # Match the UTC periods after fetching, even if a request crossed midnight.
+        today = dt_util.utcnow().date()
+        last_day = monthrange(today.year, today.month)[1]
+        for data in output.values():
+            self._select_period(data, 'daily', today, today)
+            self._select_period(data, 'monthly', today.replace(day=1), today.replace(day=last_day))
+
         return output
+
+    @staticmethod
+    def _select_period(data, key, start, end):
+        """Keep an empty list for no trips, but omit a period with only mismatched data."""
+        if not data[key]:
+            return
+        for summary in data[key]:
+            if getattr(summary, 'start', None) == start and getattr(summary, 'end', None) == end:
+                data[key] = [summary]
+                return
+        del data[key]
