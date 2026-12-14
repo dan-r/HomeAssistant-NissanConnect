@@ -598,7 +598,8 @@ class Vehicle:
         except NissanAuthError:
             raise
         except Exception as error:
-            _LOGGER.warning("refresh_location failed for #%s: %s", self.vin[-3:], error)
+            _LOGGER.warning("refresh_location failed for #%s: %s", self.vin[-3:],
+                            redact_vin(error, self.vin))
         self.refresh_battery_status()
         # Also ask the car to report its climate state. Without
         # this, a climate session that ends on its own is never picked up and
