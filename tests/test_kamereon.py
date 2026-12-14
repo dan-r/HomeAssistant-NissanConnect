@@ -790,6 +790,18 @@ def test_refresh_still_raises_auth_errors_from_hvac_refresh(requests_mock):
             vehicle.refresh()
 
 
+def test_lock_status_missing_from_the_response_is_not_reported_as_locked(requests_mock):
+    vehicle = _ice_vehicle(requests_mock)
+    vehicle.features.append(Feature.LOCK_STATUS_CHECK)
+    requests_mock.get(
+        "{}v1/cars/{}/lock-status".format(vehicle.session.settings["car_adapter_base_url"], vehicle.vin),
+        json={"data": {"attributes": {"lastUpdateTime": "2026-01-01T12:00:00Z"}}},
+    )
+
+    vehicle.fetch_lock_status()
+
+    assert vehicle.lock_status is None
+
 @pytest.mark.parametrize("status", [302, 403, 500])
 def test_trip_history_rejects_http_errors_even_with_empty_summaries(requests_mock, status):
     vehicle = _vehicle(requests_mock)
@@ -809,7 +821,6 @@ def test_trip_history_rejects_non_list_summaries(requests_mock, summaries):
 
     with pytest.raises(ValueError, match="summaries"):
         vehicle.fetch_trip_histories()
-
 
 def test_trip_history_accepts_an_empty_list(requests_mock):
     vehicle = _vehicle(requests_mock)

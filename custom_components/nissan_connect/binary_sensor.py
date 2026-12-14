@@ -87,8 +87,14 @@ class LockStatusEntity(KamereonEntity, BinarySensorEntity):
     @property
     def icon(self):
         """Return the icon."""
+        if self.vehicle.lock_status is None:
+            return 'mdi:car-door'
         return 'mdi:car-door-lock' if self.vehicle.lock_status == LockStatus.LOCKED else 'mdi:car-door-lock-open'
 
     @property
     def is_on(self):
+        # Without data the state is unknown. Reporting "off" would claim the
+        # car is locked.
+        if self.vehicle.lock_status is None:
+            return None
         return self.vehicle.lock_status == LockStatus.UNLOCKED
