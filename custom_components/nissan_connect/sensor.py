@@ -59,8 +59,8 @@ async def async_setup_entry(hass, config, async_add_entities):
             ]
             if Feature.BATTERY_STATUS in data[vehicle].features:
                 entities += [
-                    StatisticSensor(coordinator_stats, data[vehicle], 'daily', lambda x: x.total_distance / x.consumed_electricity, 'daily_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance),
-                    StatisticSensor(coordinator_stats, data[vehicle], 'monthly', lambda x: x.total_distance / x.consumed_electricity, 'monthly_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance),
+                    StatisticSensor(coordinator_stats, data[vehicle], 'daily', lambda x: x.total_distance / x.consumed_electricity, 'daily_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance, state_class=SensorStateClass.MEASUREMENT),
+                    StatisticSensor(coordinator_stats, data[vehicle], 'monthly', lambda x: x.total_distance / x.consumed_electricity, 'monthly_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance, state_class=SensorStateClass.MEASUREMENT),
                 ]
 
         entities.append(OdometerSensor(coordinator, data[vehicle], imperial_distance))
@@ -286,10 +286,12 @@ class OdometerSensor(KamereonEntity, SensorEntity):
 
 
 class StatisticSensor(KamereonEntity, SensorEntity):
-    def __init__(self, coordinator, vehicle, key, func, translation_key, icon, device_class, unit, precision, imperial_distance=False):
+    def __init__(self, coordinator, vehicle, key, func, translation_key, icon, device_class, unit, precision, imperial_distance=False, state_class=SensorStateClass.TOTAL_INCREASING):
         self._attr_device_class = device_class
         self._attr_native_unit_of_measurement = unit
         self._attr_suggested_display_precision = precision
+        # Needed for long-term statistics. Totals restart every day or month.
+        self._attr_state_class = state_class
         if imperial_distance:
             self._attr_suggested_unit_of_measurement = UnitOfLength.MILES
         self._attr_translation_key = translation_key
@@ -317,17 +319,19 @@ class StatisticSensor(KamereonEntity, SensorEntity):
 
         summary = self.coordinator.data[self.vehicle.vin][self._key]
 
-        # No summaries yet, return 0
+        # No summaries yet: a total is 0, a ratio is unknown
+        is_total = self._attr_state_class == SensorStateClass.TOTAL_INCREASING
         if len(summary) == 0:
-            self._state = 0
+            self._state = 0 if is_total else None
             self.async_write_ha_state()
             return
 
-        # For statistic sensors, default to 0 on error
+        # A value that cannot be computed is unknown. Recording 0 would look
+        # like a reset to long-term statistics and count the total twice.
         try:
             self._state = self._lambda(summary[0])
-        except:
-            self._state = 0
+        except (TypeError, ZeroDivisionError):
+            self._state = None
 
         self.async_write_ha_state()
 
