@@ -508,6 +508,18 @@ class Vehicle:
         self.model_name = data.get('modelName')
         self.model_code = data.get('modelCode')
         self.model_year = data.get('modelYear')
+        # Recent Qashqai report a renumbered service catalog that Feature does
+        # not know, and the entries carry no name to map them by. The read
+        # endpoints are fixed, so enable them (and horn/lights) by hand.
+        # See issue #89.
+        if ((self.model_name or "").upper() == "QASHQAI"
+                and Feature.MY_CAR_FINDER not in self.features):
+            for forced in (Feature.MY_CAR_FINDER, Feature.LOCK_STATUS_CHECK,
+                           Feature.TEMPERATURE, Feature.DRIVING_JOURNEY_HISTORY,
+                           Feature.HORN_AND_LIGHTS):
+                if forced not in self.features:
+                    self.features.append(forced)
+            _LOGGER.debug("Forced features for renumbered catalog: %s", self.features)
         self.nickname = data.get('nickname')
         self.phase = data.get('phase')
         self.picture_url = data.get('pictureURL')
