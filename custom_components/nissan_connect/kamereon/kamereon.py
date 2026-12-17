@@ -511,15 +511,20 @@ class Vehicle:
         self.model_code = data.get('modelCode')
         self.model_year = data.get('modelYear')
         # Recent models (Qashqai 2025, Patrol Y63) report a renumbered service
-        # catalog with no names. Map the IDs confirmed on those cars, see
-        # issue #89 and PR #111. The trip history and temperature endpoints
-        # have no matching ID, so they follow the car finder.
+        # catalog with no names. The numbers below follow the service names
+        # the NissanConnect app itself uses for them: 874 car location, 886
+        # remote status check, 883 horn and lights, 891 driving history. See
+        # issue #89 and PR #111. The temperature endpoint has no ID of its
+        # own, so it follows the remote status check, which the app uses to
+        # show the climate status.
         if Feature.MY_CAR_FINDER not in self.features:
-            renumbered = {'866': Feature.MY_CAR_FINDER, '871': Feature.LOCK_STATUS_CHECK,
-                          '875': Feature.HORN_AND_LIGHTS}
+            renumbered = {'874': Feature.MY_CAR_FINDER, '886': Feature.LOCK_STATUS_CHECK,
+                          '883': Feature.HORN_AND_LIGHTS}
             found = [f for i, f in renumbered.items() if i in declared]
-            if '866' in declared:
-                found += [Feature.TEMPERATURE, Feature.DRIVING_JOURNEY_HISTORY]
+            if '886' in declared:
+                found.append(Feature.TEMPERATURE)
+                if '891' in declared:
+                    found.append(Feature.DRIVING_JOURNEY_HISTORY)
             for feature in found:
                 if feature not in self.features:
                     self.features.append(feature)
