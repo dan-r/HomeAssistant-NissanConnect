@@ -6,7 +6,7 @@ from homeassistant.components.sensor import (
     SensorEntity,
 )
 from homeassistant.core import callback
-from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfTemperature, UnitOfTime, UnitOfVolume
+from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfPressure, UnitOfTemperature, UnitOfTime, UnitOfVolume
 from homeassistant.components.sensor import SensorStateClass
 from .base import KamereonEntity
 from .kamereon import ChargingSpeed, Feature
@@ -46,6 +46,8 @@ async def async_setup_entry(hass, config, async_add_entities):
             entities.append(FuelQuantitySensor(coordinator, data[vehicle]))
         if data[vehicle].fuel_level is not None:
             entities.append(FuelLevelSensor(coordinator, data[vehicle]))
+        if data[vehicle].tyre_pressures is not None:
+            entities += [TyrePressureSensor(coordinator, data[vehicle], wheel) for wheel in ('fl', 'fr', 'rl', 'rr')]
         if data[vehicle].internal_temperature is not None:
             entities.append(InternalTemperatureSensor(coordinator, data[vehicle]))
         if data[vehicle].external_temperature is not None:
@@ -248,6 +250,24 @@ class FuelLevelSensor(KamereonEntity, SensorEntity):
     def icon(self):
         """Icon of the sensor."""
         return "mdi:gauge"
+
+
+class TyrePressureSensor(KamereonEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.PRESSURE
+    _attr_native_unit_of_measurement = UnitOfPressure.MBAR
+    _attr_suggested_unit_of_measurement = UnitOfPressure.BAR
+    _attr_suggested_display_precision = 2
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:car-tire-alert"
+
+    def __init__(self, coordinator, vehicle, wheel):
+        self._wheel = wheel
+        self._attr_translation_key = "tyre_pressure_" + wheel
+        KamereonEntity.__init__(self, coordinator, vehicle)
+
+    @property
+    def native_value(self):
+        return (self.vehicle.tyre_pressures or {}).get(self._wheel)
 
 
 class OdometerSensor(KamereonEntity, SensorEntity):

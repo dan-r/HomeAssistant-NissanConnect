@@ -71,7 +71,8 @@
         },
         "plugged": {
           "name": "Plugged In"
-        }
+        },
+        "tyre_warning": {"name": "Tyre pressure warning"}
       },
       "button": {
         "flash_lights": {
@@ -154,7 +155,11 @@
         },
         "monthly_trips": {
           "name": "Monthly Trips"
-        }
+        },
+        "tyre_pressure_fl": {"name": "Front left tyre pressure"},
+        "tyre_pressure_fr": {"name": "Front right tyre pressure"},
+        "tyre_pressure_rl": {"name": "Rear left tyre pressure"},
+        "tyre_pressure_rr": {"name": "Rear right tyre pressure"}
       }
     },
     "selector": {

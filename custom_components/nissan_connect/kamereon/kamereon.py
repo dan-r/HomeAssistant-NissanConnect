@@ -542,6 +542,9 @@ class Vehicle:
         self.next_hvac_start_date = None
         self.next_target_temperature = None
         self.hvac_status_last_updated = None
+        self.tyre_pressures = None
+        self.tyre_warning = None
+        self.health_status_last_updated = None
         self.door_status = {
             Door.FRONT_LEFT: None,
             Door.FRONT_RIGHT: None,
@@ -636,7 +639,8 @@ class Vehicle:
         # is optional: a car with its privacy mode on answers 403 for the
         # location, and that must not stop the other data from loading.
         for fetch in (self.fetch_cockpit, self.fetch_location,
-                      self.fetch_hvac_status, self.fetch_lock_status):
+                      self.fetch_hvac_status, self.fetch_lock_status,
+                      self.fetch_health_status):
             try:
                 fetch()
             except NissanAuthError:
@@ -735,6 +739,33 @@ class Vehicle:
         lock_status = lock_data.get('lockStatus')
         self.lock_status = LockStatus(lock_status) if lock_status else None
         self.lock_status_last_updated = datetime.datetime.fromisoformat(lock_data['lastUpdateTime'].replace('Z','+00:00'))
+
+    def fetch_health_status(self):
+        """Fetch the vehicle health report: tyre pressures and warning lamps.
+
+        Served by the same host as the vehicle list. Cars without it answer
+        with an error, which leaves the values unset.
+        """
+        resp = self._get(
+            '{}v1/cars/{}/health-status'.format(self.session.settings['user_base_url'], self.vin),
+            headers={'Content-Type': 'application/vnd.api+json'},
+            params={'canGen': self.can_generation}
+        )
+        body = resp.json()
+        if 'errors' in body:
+            raise ValueError(body['errors'])
+        # Tyre pressures are reported in millibar (2520 for 2.52 bar)
+        tyres = body.get('tyrePressure')
+        if isinstance(tyres, dict):
+            self.tyre_pressures = {
+                wheel: tyres.get(wheel + 'Pressure') for wheel in ('fl', 'fr', 'rl', 'rr')
+            }
+            self.tyre_warning = any(
+                tyres.get(wheel + 'Status') for wheel in ('fl', 'fr', 'rl', 'rr')
+            )
+        last_update = body.get('lastUpdateTime')
+        if last_update:
+            self.health_status_last_updated = datetime.datetime.fromisoformat(last_update.replace('Z', '+00:00'))
 
     def refresh_hvac_status(self):
         resp = self._post(
