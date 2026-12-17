@@ -551,6 +551,9 @@ class Vehicle:
         }
         self.lock_status = None
         self.lock_status_last_updated = None
+        self.windows = None
+        self.door_locks = None
+        self.engine_oil_range = None
         self.eco_score = None
         self.fuel_autonomy = None
         self.fuel_consumption = None
@@ -632,6 +635,13 @@ class Vehicle:
 
     def fetch_all(self):
         self.fetch_battery_status()
+        try:
+            self.fetch_vehicle_status()
+        except NissanAuthError:
+            raise
+        except Exception as error:
+            _LOGGER.warning("fetch_vehicle_status failed for #%s, keeping the other data: %s",
+                          self.vin[-3:], redact_vin(error, self.vin))
         # The battery is the one the integration cannot do without. The rest
         # is optional: a car with its privacy mode on answers 403 for the
         # location, and that must not stop the other data from loading.
@@ -715,6 +725,34 @@ class Vehicle:
         if 'errors' in body:
             raise ValueError(body['errors'])
         return body
+
+    def fetch_vehicle_status(self):
+        """Fetch windows and the lock state of each door from the vehicle status.
+
+        Served by the same host as the vehicle list. Values the car does not
+        support (for example the sunroof of a car without one) are "invalid"
+        and are left out.
+        """
+        resp = self._get(
+            '{}v1/cars/{}/vehicle-status'.format(self.session.settings['user_base_url'], self.vin),
+            headers={'Content-Type': 'application/vnd.api+json'}
+        )
+        body = resp.json()
+        if 'errors' in body:
+            raise ValueError(body['errors'])
+        data = (body.get('lockStatus') or {}).get('attributes') or {}
+        windows = {
+            key: data.get('windowStatus' + name)
+            for key, name in (('fl', 'FrontLeft'), ('fr', 'FrontRight'), ('rl', 'RearLeft'), ('rr', 'RearRight'))
+        }
+        self.windows = {k: v for k, v in windows.items() if v in ('open', 'closed')} or None
+        locks = {
+            key: data.get(name)
+            for key, name in (('driver', 'doorLockStatusDriver'), ('passenger', 'doorLockStatusPassenger'),
+                              ('rear_left', 'doorLockStatusRearLeft'), ('rear_right', 'doorLockStatusRearRight'),
+                              ('trunk', 'trunkLockStatus'))
+        }
+        self.door_locks = {k: v for k, v in locks.items() if v in ('locked', 'unlocked')} or None
 
     def fetch_lock_status(self):
         if Feature.LOCK_STATUS_CHECK not in self.features:
@@ -1325,6 +1363,7 @@ class Vehicle:
         self.fuel_quantity = cockpit_data.get('fuelQuantity')  # litres
         self.mileage = cockpit_data.get('mileage')
         self.total_mileage = cockpit_data.get('totalMileage')
+        self.engine_oil_range = cockpit_data.get('engineOilDrainingRange')  # km
 
 
 class TripSummary:

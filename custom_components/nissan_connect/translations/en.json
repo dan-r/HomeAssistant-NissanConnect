@@ -69,6 +69,15 @@
         "doors_locked": {
           "name": "Doors Locked"
         },
+        "window_fl": {"name": "Front left window"},
+        "window_fr": {"name": "Front right window"},
+        "window_rl": {"name": "Rear left window"},
+        "window_rr": {"name": "Rear right window"},
+        "door_lock_driver": {"name": "Driver door lock"},
+        "door_lock_passenger": {"name": "Passenger door lock"},
+        "door_lock_rear_left": {"name": "Rear left door lock"},
+        "door_lock_rear_right": {"name": "Rear right door lock"},
+        "door_lock_trunk": {"name": "Trunk lock"},
         "plugged": {
           "name": "Plugged In"
         }
@@ -116,6 +125,7 @@
         "odometer": {
           "name": "Odometer"
         },
+        "engine_oil_range": {"name": "Engine oil range"},
         "fuel_range": {
           "name": "Fuel Range"
         },
