@@ -519,6 +519,7 @@ class Vehicle:
     def __init__(self, data, user_id):
         self._refresh_fetch_lock = threading.Lock()
         self._cockpit_version = None
+        self._unsupported_resources = set()
         self._battery_version = None
         self._battery_status_supported = True
         self._battery_status_errors = 0
@@ -569,6 +570,7 @@ class Vehicle:
         self.electricity_unit_cost = None
         self.external_temperature = None
         self.internal_temperature = None
+        self.has_internal_temperature = False
         self.hvac_status = None
         self.hvac_equipment = {}
         self.repeat_climate_settings = {}
@@ -579,13 +581,7 @@ class Vehicle:
         self.next_hvac_start_date = None
         self.next_target_temperature = None
         self.hvac_status_last_updated = None
-        self.door_status = {
-            Door.FRONT_LEFT: None,
-            Door.FRONT_RIGHT: None,
-            Door.REAR_LEFT: None,
-            Door.REAR_RIGHT: None,
-            Door.HATCH: None
-        }
+        self.door_status = dict.fromkeys(Door)
         self.lock_status = None
         self.lock_status_last_updated = None
         self.eco_score = None
@@ -729,17 +725,14 @@ class Vehicle:
     def fetch_location(self):
         if not self.can_read_location:
             return
-        
-        resp = self._get(
-            '{}v1/cars/{}/location'.format(self.session.settings['car_adapter_base_url'], self.vin),
-            headers={'Content-Type': 'application/vnd.api+json'}
-        )
-        body = resp.json()
-        if 'errors' in body:
-            raise ValueError(body['errors'])
-        location_data = body['data']['attributes']
-        self.location = (location_data['gpsLatitude'], location_data['gpsLongitude'])
-        self.location_last_updated = datetime.datetime.fromisoformat(location_data['lastUpdateTime'].replace('Z','+00:00'))
+
+        self.location = None
+        self.location_last_updated = None
+        data = self._read_car_attributes("location")
+        if data.get("gpsLatitude") is not None and data.get("gpsLongitude") is not None:
+            self.location = (data["gpsLatitude"], data["gpsLongitude"])
+            if data.get("lastUpdateTime"):
+                self.location_last_updated = datetime.datetime.fromisoformat(data["lastUpdateTime"].replace("Z", "+00:00"))
 
     def refresh_lock_status(self):
         resp = self._post(
@@ -757,31 +750,26 @@ class Vehicle:
     def fetch_lock_status(self):
         if Feature.LOCK_STATUS_CHECK not in self.features:
             return
-        if self.is_ze2_leaf:
-            self.security_status = {}
-            self.lock_status = None
-        resp = self._get(
-            '{}v1/cars/{}/lock-status'.format(self.session.settings['car_adapter_base_url'], self.vin),
-            headers={'Content-Type': 'application/vnd.api+json'}
-        )
-        body = resp.json()
-        if 'errors' in body:
-            raise ValueError(body['errors'])
-        lock_data = body['data']['attributes']
-        if self.is_ze2_leaf:
-            self.security_status = lock_data
-            state = lock_data.get('lockStatus')
-            self.lock_status = LockStatus(state) if state in ('locked', 'unlocked') else None
-            self.lock_status_last_updated = datetime.datetime.fromisoformat(lock_data['lastUpdateTime'].replace('Z','+00:00'))
-            return
-        self.door_status[Door.FRONT_LEFT] = LockStatus(lock_data.get('doorStatusFrontLeft', LockStatus.CLOSED))
-        self.door_status[Door.FRONT_RIGHT] = LockStatus(lock_data.get('doorStatusFrontRight', LockStatus.CLOSED))
-        self.door_status[Door.REAR_LEFT] = LockStatus(lock_data.get('doorStatusRearLeft', LockStatus.CLOSED))
-        self.door_status[Door.REAR_RIGHT] = LockStatus(lock_data.get('doorStatusRearRight', LockStatus.CLOSED))
-        self.door_status[Door.HATCH] = LockStatus(lock_data.get('hatchStatus', LockStatus.CLOSED))
-        lock_status = lock_data.get('lockStatus')
-        self.lock_status = LockStatus(lock_status) if lock_status else None
-        self.lock_status_last_updated = datetime.datetime.fromisoformat(lock_data['lastUpdateTime'].replace('Z','+00:00'))
+        self.security_status = {}
+        self.lock_status = None
+        self.lock_status_last_updated = None
+        self.door_status = dict.fromkeys(Door)
+        data = self._read_car_attributes("lock-status")
+        self.security_status = data
+        state = data.get("lockStatus")
+        if state in ("locked", "unlocked"):
+            self.lock_status = LockStatus(state)
+        for door, key in (
+            (Door.FRONT_LEFT, "doorStatusFrontLeft"),
+            (Door.FRONT_RIGHT, "doorStatusFrontRight"),
+            (Door.REAR_LEFT, "doorStatusRearLeft"),
+            (Door.REAR_RIGHT, "doorStatusRearRight"),
+            (Door.HATCH, "hatchStatus"),
+        ):
+            if data.get(key) in ("open", "closed"):
+                self.door_status[door] = LockStatus(data[key])
+        if data.get("lastUpdateTime"):
+            self.lock_status_last_updated = datetime.datetime.fromisoformat(data["lastUpdateTime"].replace("Z", "+00:00"))
 
     def refresh_hvac_status(self):
         resp = self._post(
@@ -971,31 +959,53 @@ class Vehicle:
         return self.lock_unlock(srp, 'unlock', group)
 
     def _read_car_attributes(self, resource):
+        """Remember unsupported optional reads for this vehicle until reload."""
+        if resource in self._unsupported_resources:
+            return {}
         response = self._get(
             f"{self.session.settings['car_adapter_base_url']}v1/cars/{self.vin}/{resource}",
             headers={'Content-Type': 'application/vnd.api+json'},
         )
-        response.raise_for_status()
-        body = response.json()
-        if 'errors' in body:
-            raise ValueError(body['errors'])
-        return body['data']['attributes']
+        if response.status_code not in (404, 501):
+            response.raise_for_status()
+            body = response.json()
+            if not self._version_unavailable(response, body):
+                if 'errors' in body:
+                    raise ValueError(body['errors'])
+                return body['data']['attributes']
+        self._unsupported_resources.add(resource)
+        _LOGGER.debug("Vehicle #%s does not serve %s", self.vin[-3:], resource)
+        return {}
+
+    @property
+    def can_read_health(self):
+        # These services are hints to try the read. Only the response tells
+        # us which individual lamps and tyre readings are present.
+        return any(feature in self.features for feature in (
+            Feature.VEHICLE_HEALTH_REPORT, Feature.MALFUNCTION_INDICATOR_LAMP,
+            Feature.REMOTE_STATUS_CHECK,
+        ))
 
     def fetch_health_status(self):
-        if self.is_ze2_leaf:
-            self.warning_lamps = {}
-            lamps = self._read_car_attributes("health-status").get("malfunctionIndicatorLamps")
-            if isinstance(lamps, dict):
-                self.warning_lamps = lamps
+        if not self.can_read_health:
+            return
+        self.warning_lamps = {}
+        lamps = self._read_car_attributes("health-status").get("malfunctionIndicatorLamps")
+        if isinstance(lamps, dict):
+            self.warning_lamps = lamps
 
     def fetch_tyre_pressure(self):
-        if self.is_ze2_leaf:
+        if self.can_read_health:
             self.tyre_readings = {}
             self.tyre_readings = self._read_car_attributes("pressure")
 
     def fetch_climate_timers(self):
-        """Read the ZE2 repeat settings, independent of the current HVAC state."""
-        if not self.is_ze2_leaf:
+        """Read saved settings independently of the current HVAC state."""
+        if not self.can_read_hvac or not (
+            Feature.INTERIOR_TEMP_SETTINGS in self.features
+            or Feature.REMOTE_STATUS_CHECK in self.features
+            or self._battery_version == "v3"
+        ):
             return
         self.climate_timers = {}
         self.repeat_climate_settings = {}
@@ -1012,30 +1022,25 @@ class Vehicle:
         if not self.can_read_hvac:
             return
 
-        resp = self._get(
-            '{}v1/cars/{}/hvac-status'.format(self.session.settings['car_adapter_base_url'], self.vin),
-            headers={'Content-Type': 'application/vnd.api+json'}
-        )
-        body = resp.json()
-        if 'errors' in body:
-            raise ValueError(body['errors'])
-        hvac_data = body['data']['attributes']
-        if self.is_ze2_leaf:
-            self.hvac_equipment = {
-                key: value for key, value in hvac_data.items()
-                if key.endswith(('SeatControl', 'DefrostMode')) or key == 'steeringHeaterControl'
-                if value is not None and value != -1
-            }
+        self.hvac_status = self.internal_temperature = self.external_temperature = None
+        self.next_hvac_start_date = self.next_target_temperature = None
+        self.hvac_status_last_updated = None
+        self.hvac_equipment = {}
+        hvac_data = self._read_car_attributes("hvac-status")
+        self.hvac_equipment = {
+            key: value for key, value in hvac_data.items()
+            if key.endswith(('SeatControl', 'DefrostMode')) or key == 'steeringHeaterControl'
+            if value is not None and value != -1
+        }
         self.external_temperature = hvac_data.get('externalTemperature')
         self.internal_temperature = hvac_data.get('internalTemperature')
+        if self.internal_temperature is not None:
+            self.has_internal_temperature = True
         self.next_target_temperature = hvac_data.get('nextTargetTemperature')
-        if self.is_ze2_leaf:
-            self.hvac_status = {'on': True, 'off': False}.get(hvac_data.get('hvacStatus'))
-            # The Leaf reports a fallback cabin temperature of 25 °C while HVAC is off.
-            if self.hvac_status is False and self.internal_temperature == 25:
-                self.internal_temperature = None
-        elif 'hvacStatus' in hvac_data:
-            self.hvac_status = hvac_data['hvacStatus'] == "on"
+        self.hvac_status = {'on': True, 'off': False}.get(hvac_data.get('hvacStatus'))
+        # Only the third-generation Leaf is known to report this placeholder.
+        if self.is_ze2_leaf and self.hvac_status is False and self.internal_temperature == 25:
+            self.internal_temperature = None
         if 'nextHvacStartDate' in hvac_data:
             self.next_hvac_start_date = datetime.datetime.fromisoformat(hvac_data['nextHvacStartDate'].replace('Z','+00:00'))
         if 'lastUpdateTime' in hvac_data:

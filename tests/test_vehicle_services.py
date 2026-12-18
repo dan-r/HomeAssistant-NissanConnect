@@ -90,3 +90,51 @@ def test_battery_error_on_ev_without_319_does_not_probe(gateway, status):
         vehicle.fetch_battery_status()
     gateway.assert_called_once()
     assert vehicle._battery_version is None
+
+
+@pytest.mark.parametrize("status,body", [
+    (404, None), (501, None), (200, {"errors": [{"code": "501"}]}),
+])
+def test_unsupported_reads_are_cached_per_resource_and_car(gateway, status, body):
+    vehicle = vehicle_with_services(875)
+    gateway.return_value.status_code = status
+    gateway.return_value.json.return_value = body
+    vehicle.fetch_health_status()
+    vehicle.fetch_health_status()
+    vehicle.fetch_tyre_pressure()
+    vehicle_with_services(18).fetch_health_status()
+    assert [call.args[1].split("/")[-1] for call in gateway.call_args_list] == [
+        "health-status", "pressure", "health-status",
+    ]
+
+
+def test_no_optional_requests_without_relevant_services(gateway):
+    vehicle = vehicle_with_services(420, 319, modelCode="ZE2")
+    vehicle.fetch_location()
+    vehicle.fetch_hvac_status()
+    vehicle.fetch_climate_timers()
+    vehicle.fetch_lock_status()
+    vehicle.fetch_health_status()
+    vehicle.fetch_tyre_pressure()
+    gateway.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [403, 503])
+def test_optional_read_recovers_after_error(gateway, status):
+    from requests import HTTPError
+
+    vehicle = vehicle_with_services(886)
+    gateway.return_value.status_code = status
+    gateway.return_value.raise_for_status.side_effect = HTTPError()
+    with pytest.raises(HTTPError):
+        vehicle.fetch_hvac_status()
+    gateway.return_value.raise_for_status.side_effect = None
+    gateway.return_value.status_code = 200
+    gateway.return_value.json.return_value = {"data": {"attributes": {
+        "internalTemperature": 25, "hvacStatus": "off", "frontDefrostMode": 0,
+    }}}
+    vehicle.fetch_hvac_status()
+    assert vehicle.internal_temperature == 25
+    assert vehicle.hvac_status is False
+    assert vehicle.hvac_equipment == {"frontDefrostMode": 0}
+    assert gateway.call_count == 2
