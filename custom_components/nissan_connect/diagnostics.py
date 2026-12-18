@@ -47,6 +47,7 @@ def _vehicle_diagnostics(vehicle):
     }
     # Which cockpit API the car's gateway serves matters when debugging
     data["cockpit_version"] = _serialize(getattr(vehicle, "_cockpit_version", None))
+    data["battery_version"] = getattr(vehicle, "_battery_version", None)
     data["last_updated"] = _serialize(vehicle.last_updated)
     return data
 

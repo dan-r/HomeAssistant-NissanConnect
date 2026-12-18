@@ -54,3 +54,39 @@ def test_inactive_and_unrecognised_services():
     assert not vehicle.can_read_hvac
     assert not vehicle.features
     assert vehicle.unknown_service_ids == ["420"]
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    session = Mock(settings={"user_base_url": "https://users/", "car_adapter_base_url": "https://cars/"})
+    monkeypatch.setattr(Vehicle, "session", session)
+    return session.request
+
+
+@pytest.mark.parametrize("unsupported", [Mock(status_code=404), Mock(status_code=200, **{
+    "json.return_value": {"errors": [{"code": "501"}]},
+})])
+@pytest.mark.parametrize("generation,first,second", [
+    ("GEN3", "v1", "v3"), ("C1A_HS EVO", "v3", "v1"),
+])
+def test_battery_version_fallback_and_cache(gateway, generation, first, second, unsupported):
+    vehicle = vehicle_with_services(iceEvFlag="EV", canGeneration=generation)
+    success = Mock(status_code=200)
+    success.json.return_value = {"data": {"attributes": {"batteryLevel": 0, "rangeHvacOn": 0}}}
+    gateway.side_effect = [unsupported, success, success]
+    vehicle.fetch_battery_status()
+    vehicle.fetch_battery_status()
+    assert vehicle.battery_level == vehicle.range_hvac_on == 0
+    assert [call.args[1].split("/")[3] for call in gateway.call_args_list] == [first, second, second]
+    assert all(call.args[0] == "GET" for call in gateway.call_args_list)
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_battery_error_on_ev_without_319_does_not_probe(gateway, status):
+    vehicle = vehicle_with_services(iceEvFlag="EV", canGeneration="C1A_HS EVO")
+    gateway.return_value.status_code = status
+    gateway.return_value.json.return_value = {"errors": [{"code": "404"}]}
+    with pytest.raises(ValueError):
+        vehicle.fetch_battery_status()
+    gateway.assert_called_once()
+    assert vehicle._battery_version is None

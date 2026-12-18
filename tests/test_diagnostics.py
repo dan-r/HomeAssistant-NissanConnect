@@ -55,6 +55,7 @@ async def test_diagnostics_redact_and_serialize(hass, requests_mock):
     assert car["model_name"] == "MICRA"
     assert car["vehicle_gateway"] == "RVG"
     assert car["cockpit_version"] == "v2"
+    assert car["battery_version"] == "v3"
     assert "MY_CAR_FINDER" in car["features"]
     assert "308" in car["unknown_service_ids"]
     assert car["battery_level"] == 57
