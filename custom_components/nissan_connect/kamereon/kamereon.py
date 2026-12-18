@@ -466,6 +466,11 @@ class NCISession(KamereonSession):
 
 class Vehicle:
 
+    @property
+    def is_ze2_leaf(self) -> bool:
+        """Identify the third-generation Leaf by its reported model code."""
+        return self.model_code in ("ZE2", "ZE2-1")
+
     def __repr__(self):
         return '<{} {}>'.format(self.__class__.__name__, self.vin)
 
@@ -476,25 +481,56 @@ class Vehicle:
     def session(self):
         return _registry[USERS][self.user_id]
 
+    @staticmethod
+    def _resolve_services(services):
+        """Resolve active services independently, including mixed catalogues."""
+        active = {str(service.get("id")) for service in services
+                  if service.get("activationState") == "ACTIVATED"}
+        features = {feature for feature in Feature if feature.value in active}
+        # NissanConnect's renumbered catalogue (#180). Only the explicit
+        # horn and lights service grants the corresponding command.
+        if "883" in active:
+            features.add(Feature.HORN_AND_LIGHTS)
+        if Feature.REMOTE_STATUS_CHECK in features and "891" in active:
+            features.add(Feature.DRIVING_JOURNEY_HISTORY)
+
+        # Retain only numeric service IDs for diagnostics, never the payload.
+        known = {feature.value for feature in features} | {"883", "891"}
+        unknown = sorted(code for code in active - known if code.isdecimal())
+        return sorted(features, key=lambda feature: feature.value), unknown
+
+    @property
+    def can_read_location(self):
+        # Service 874 allows reading the last position. A wake-up still
+        # requires the original MY_CAR_FINDER service.
+        return Feature.MY_CAR_FINDER in self.features or Feature.CAR_LOCATION in self.features
+
+    @property
+    def can_read_lock_status(self):
+        # Remote status warrants a read. Only service 2021 or an actual
+        # lock reading warrants a lock sensor.
+        return Feature.LOCK_STATUS_CHECK in self.features or Feature.REMOTE_STATUS_CHECK in self.features
+
+    @property
+    def can_read_hvac(self):
+        # Micras can have just CLIMATE_ON_OFF. Remote status also exposes
+        # readings, but says nothing about setting a target temperature.
+        return any(feature in self.features for feature in (
+            Feature.INTERIOR_TEMP_SETTINGS, Feature.TEMPERATURE,
+            Feature.CLIMATE_ON_OFF, Feature.REMOTE_STATUS_CHECK,
+        ))
+
     def __init__(self, data, user_id):
         self._refresh_fetch_lock = threading.Lock()
         self._cockpit_version = None
+        self._unsupported_resources = set()
+        self._battery_version = None
         self._battery_status_supported = True
         self._battery_status_errors = 0
         
         self.user_id = user_id
         self.vin = data['vin'].upper()
-        self.features = []
-
-        # Try to parse every feature, but dont fail if we dont recognise one
-        for u in data.get('services', []):
-            if u['activationState'] == "ACTIVATED":
-                try:
-                    self.features.append(Feature(str(u['id'])))
-                except ValueError:
-                    _LOGGER.debug(f"Unknown feature {str(u['id'])}")
-                    pass
-        
+        self.features, self.unknown_service_ids = self._resolve_services(data.get('services', []))
         _LOGGER.debug("Active features: %s", self.features)
 
         self.can_generation = data.get('canGeneration')
@@ -527,8 +563,8 @@ class Vehicle:
         }
         self.range_hvac_off = None
         self.range_hvac_on = None
-        self.charging = ChargingStatus.NOT_CHARGING
-        self.plugged_in = PluggedStatus.NOT_PLUGGED
+        self.charging = None
+        self.plugged_in = None
         self.plugged_in_time = None
         self.unplugged_time = None
         self.battery_status_last_updated = None
@@ -538,17 +574,18 @@ class Vehicle:
         self.electricity_unit_cost = None
         self.external_temperature = None
         self.internal_temperature = None
+        self.has_internal_temperature = False
         self.hvac_status = None
+        self.hvac_equipment = {}
+        self.repeat_climate_settings = {}
+        self.climate_timers = {}
+        self.security_status = {}
+        self.warning_lamps = {}
+        self.tyre_readings = {}
         self.next_hvac_start_date = None
         self.next_target_temperature = None
         self.hvac_status_last_updated = None
-        self.door_status = {
-            Door.FRONT_LEFT: None,
-            Door.FRONT_RIGHT: None,
-            Door.REAR_LEFT: None,
-            Door.REAR_RIGHT: None,
-            Door.HATCH: None
-        }
+        self.door_status = dict.fromkeys(Door)
         self.lock_status = None
         self.lock_status_last_updated = None
         self.eco_score = None
@@ -636,7 +673,8 @@ class Vehicle:
         # is optional: a car with its privacy mode on answers 403 for the
         # location, and that must not stop the other data from loading.
         for fetch in (self.fetch_cockpit, self.fetch_location,
-                      self.fetch_hvac_status, self.fetch_lock_status):
+                      self.fetch_hvac_status, self.fetch_lock_status, self.fetch_climate_timers,
+                      self.fetch_health_status, self.fetch_tyre_pressure):
             try:
                 fetch()
             except NissanAuthError:
@@ -689,19 +727,16 @@ class Vehicle:
         return body
 
     def fetch_location(self):
-        if Feature.MY_CAR_FINDER not in self.features:
+        if not self.can_read_location:
             return
-        
-        resp = self._get(
-            '{}v1/cars/{}/location'.format(self.session.settings['car_adapter_base_url'], self.vin),
-            headers={'Content-Type': 'application/vnd.api+json'}
-        )
-        body = resp.json()
-        if 'errors' in body:
-            raise ValueError(body['errors'])
-        location_data = body['data']['attributes']
-        self.location = (location_data['gpsLatitude'], location_data['gpsLongitude'])
-        self.location_last_updated = datetime.datetime.fromisoformat(location_data['lastUpdateTime'].replace('Z','+00:00'))
+
+        self.location = None
+        self.location_last_updated = None
+        data = self._read_car_attributes("location")
+        if data.get("gpsLatitude") is not None and data.get("gpsLongitude") is not None:
+            self.location = (data["gpsLatitude"], data["gpsLongitude"])
+            if data.get("lastUpdateTime"):
+                self.location_last_updated = datetime.datetime.fromisoformat(data["lastUpdateTime"].replace("Z", "+00:00"))
 
     def refresh_lock_status(self):
         resp = self._post(
@@ -717,24 +752,28 @@ class Vehicle:
         return body
 
     def fetch_lock_status(self):
-        if Feature.LOCK_STATUS_CHECK not in self.features:
+        if not self.can_read_lock_status:
             return
-        resp = self._get(
-            '{}v1/cars/{}/lock-status'.format(self.session.settings['car_adapter_base_url'], self.vin),
-            headers={'Content-Type': 'application/vnd.api+json'}
-        )
-        body = resp.json()
-        if 'errors' in body:
-            raise ValueError(body['errors'])
-        lock_data = body['data']['attributes']
-        self.door_status[Door.FRONT_LEFT] = LockStatus(lock_data.get('doorStatusFrontLeft', LockStatus.CLOSED))
-        self.door_status[Door.FRONT_RIGHT] = LockStatus(lock_data.get('doorStatusFrontRight', LockStatus.CLOSED))
-        self.door_status[Door.REAR_LEFT] = LockStatus(lock_data.get('doorStatusRearLeft', LockStatus.CLOSED))
-        self.door_status[Door.REAR_RIGHT] = LockStatus(lock_data.get('doorStatusRearRight', LockStatus.CLOSED))
-        self.door_status[Door.HATCH] = LockStatus(lock_data.get('hatchStatus', LockStatus.CLOSED))
-        lock_status = lock_data.get('lockStatus')
-        self.lock_status = LockStatus(lock_status) if lock_status else None
-        self.lock_status_last_updated = datetime.datetime.fromisoformat(lock_data['lastUpdateTime'].replace('Z','+00:00'))
+        self.security_status = {}
+        self.lock_status = None
+        self.lock_status_last_updated = None
+        self.door_status = dict.fromkeys(Door)
+        data = self._read_car_attributes("lock-status")
+        self.security_status = data
+        state = data.get("lockStatus")
+        if state in ("locked", "unlocked"):
+            self.lock_status = LockStatus(state)
+        for door, key in (
+            (Door.FRONT_LEFT, "doorStatusFrontLeft"),
+            (Door.FRONT_RIGHT, "doorStatusFrontRight"),
+            (Door.REAR_LEFT, "doorStatusRearLeft"),
+            (Door.REAR_RIGHT, "doorStatusRearRight"),
+            (Door.HATCH, "hatchStatus"),
+        ):
+            if data.get(key) in ("open", "closed"):
+                self.door_status[door] = LockStatus(data[key])
+        if data.get("lastUpdateTime"):
+            self.lock_status_last_updated = datetime.datetime.fromisoformat(data["lastUpdateTime"].replace("Z", "+00:00"))
 
     def refresh_hvac_status(self):
         resp = self._post(
@@ -923,27 +962,96 @@ class Vehicle:
     def unlock(self, srp: str, group: LockableDoorGroup=None):
         return self.lock_unlock(srp, 'unlock', group)
 
-    def fetch_hvac_status(self):
-        # The new Micra only lists CLIMATE_ON_OFF, not the two temperature
-        # services, yet its hvac-status endpoint answers.
-        if (Feature.INTERIOR_TEMP_SETTINGS not in self.features
-                and Feature.TEMPERATURE not in self.features
-                and Feature.CLIMATE_ON_OFF not in self.features):
-            return
-        
-        resp = self._get(
-            '{}v1/cars/{}/hvac-status'.format(self.session.settings['car_adapter_base_url'], self.vin),
-            headers={'Content-Type': 'application/vnd.api+json'}
+    def _read_car_attributes(self, resource):
+        """Remember unsupported optional reads for this vehicle until reload."""
+        if resource in self._unsupported_resources:
+            return {}
+        response = self._get(
+            f"{self.session.settings['car_adapter_base_url']}v1/cars/{self.vin}/{resource}",
+            headers={'Content-Type': 'application/vnd.api+json'},
         )
-        body = resp.json()
-        if 'errors' in body:
-            raise ValueError(body['errors'])
-        hvac_data = body['data']['attributes']
+        if response.status_code not in (404, 501):
+            response.raise_for_status()
+            body = response.json()
+            if not self._version_unavailable(response, body):
+                if 'errors' in body:
+                    raise ValueError(body['errors'])
+                return body['data']['attributes']
+        self._unsupported_resources.add(resource)
+        _LOGGER.debug("Vehicle #%s does not serve %s", self.vin[-3:], resource)
+        return {}
+
+    @property
+    def can_read_health(self):
+        # These services are hints to try the read. Only the response tells
+        # us which individual lamps and tyre readings are present.
+        return any(feature in self.features for feature in (
+            Feature.VEHICLE_HEALTH_REPORT, Feature.MALFUNCTION_INDICATOR_LAMP,
+            Feature.REMOTE_STATUS_CHECK,
+        ))
+
+    def fetch_health_status(self):
+        if not self.can_read_health:
+            return
+        self.warning_lamps = {}
+        lamps = self._read_car_attributes("health-status").get("malfunctionIndicatorLamps")
+        if isinstance(lamps, dict):
+            self.warning_lamps = lamps
+
+    def fetch_tyre_pressure(self):
+        if self.can_read_health:
+            self.tyre_readings = {}
+            self.tyre_readings = self._read_car_attributes("pressure")
+
+    def fetch_climate_timers(self):
+        """Read saved settings independently of the current HVAC state."""
+        if not self.can_read_hvac or not (
+            Feature.INTERIOR_TEMP_SETTINGS in self.features
+            or Feature.REMOTE_STATUS_CHECK in self.features
+            or self._battery_version == "v3"
+        ):
+            return
+        self.climate_timers = {}
+        self.repeat_climate_settings = {}
+        settings = self._read_car_attributes("hvac-settings")
+        timers = {}
+        for timer in settings.get("schedules") or []:
+            if not isinstance(timer, dict):
+                continue
+            slot = timer.get("id")
+            if isinstance(slot, str) and slot.isdecimal():
+                slot = int(slot)
+            if type(slot) is int and slot > 0:
+                timers[slot] = timer
+        self.repeat_climate_settings = {k: settings[k] for k in (
+            'globalTargetTemperature', 'frontLeftSeatControl', 'frontRightSeatControl',
+            'frontDefrostMode', 'rearDefrostMode', 'steeringHeaterControl',
+        ) if k in settings}
+        self.climate_timers = timers
+
+    def fetch_hvac_status(self):
+        if not self.can_read_hvac:
+            return
+
+        self.hvac_status = self.internal_temperature = self.external_temperature = None
+        self.next_hvac_start_date = self.next_target_temperature = None
+        self.hvac_status_last_updated = None
+        self.hvac_equipment = {}
+        hvac_data = self._read_car_attributes("hvac-status")
+        self.hvac_equipment = {
+            key: value for key, value in hvac_data.items()
+            if key.endswith(('SeatControl', 'DefrostMode')) or key == 'steeringHeaterControl'
+            if value is not None and value != -1
+        }
         self.external_temperature = hvac_data.get('externalTemperature')
         self.internal_temperature = hvac_data.get('internalTemperature')
+        if self.internal_temperature is not None:
+            self.has_internal_temperature = True
         self.next_target_temperature = hvac_data.get('nextTargetTemperature')
-        if 'hvacStatus' in hvac_data:
-            self.hvac_status = hvac_data['hvacStatus'] == "on"
+        self.hvac_status = {'on': True, 'off': False}.get(hvac_data.get('hvacStatus'))
+        # Only the third-generation Leaf is known to report this placeholder.
+        if self.is_ze2_leaf and self.hvac_status is False and self.internal_temperature == 25:
+            self.internal_temperature = None
         if 'nextHvacStartDate' in hvac_data:
             self.next_hvac_start_date = datetime.datetime.fromisoformat(hvac_data['nextHvacStartDate'].replace('Z','+00:00'))
         if 'lastUpdateTime' in hvac_data:
@@ -976,162 +1084,108 @@ class Vehicle:
                 self.vin[-3:], errors)
             self._battery_status_supported = False
 
+    @property
+    def is_electric(self):
+        return self.ice_or_ev == "EV" or self.energy == "ELECTRIC"
+
+    def _battery_versions(self):
+        # v1 can return a successful response with zero range on newer EVs.
+        # Prefer v3 on their CAN generation. Keep compatibility with known
+        # v3 cars when Nissan supplies incomplete vehicle metadata.
+        modern_ev = self.can_generation == "C1A_HS EVO" and (
+            self.is_electric or Feature.BATTERY_STATUS in self.features)
+        prefer_v3 = modern_ev or (self.model_name or "").upper() in ("MICRA", "ARIYA") or self.is_ze2_leaf
+        first = self._battery_version or ("v3" if prefer_v3 else "v1")
+        yield first
+        if first == "v3":
+            yield "v1"
+        elif self.can_generation:
+            yield "v3"
+
     def fetch_battery_status(self):
+        """Resolve the battery API per vehicle, falling back only on unsupported versions."""
         if not self._battery_status_supported:
             return
 
-        model = (self.model_name or "").upper()
-        if model == "MICRA" or model == "ARIYA":
-            self.fetch_battery_status_ariya()
-        else:
-            self.fetch_battery_status_leaf()
+        for version in self._battery_versions():
+            if version == "v3":
+                url = f"{self.session.settings['user_base_url']}v3/cars/{self.vin}/battery-status"
+                if self.can_generation:
+                    url += f"?canGen={self.can_generation}"
+            else:
+                url = f"{self.session.settings['car_adapter_base_url']}v1/cars/{self.vin}/battery-status"
+            response = self._get(url, headers={'Content-Type': 'application/vnd.api+json'})
+            if response.status_code in (404, 501):
+                errors = f"HTTP {response.status_code}"
+                continue
+            body = response.json()
+            if self._version_unavailable(response, body):
+                errors = body["errors"]
+                continue
+            if "errors" in body or not response.ok:
+                errors = body.get("errors", f"HTTP {response.status_code}")
+                break
 
-    def fetch_battery_status_leaf(self):
-        """The battery-status endpoint isn't just for EV's. ICE Nissans publish the range under this!
-           There is no obvious feature to qualify this, so we just suck it and see."""
-        resp = self._get(
-            '{}v1/cars/{}/battery-status'.format(self.session.settings['car_adapter_base_url'], self.vin),
-            headers={'Content-Type': 'application/vnd.api+json'}
-        )
-        body = resp.json()
-        if 'errors' in body:
-            if Feature.BATTERY_STATUS in self.features:
-                raise ValueError(body['errors'])
-            self._note_battery_status_error(body['errors'])
+            attributes = body.get("data", {}).get("attributes")
+            if not isinstance(attributes, dict):
+                errors = "Missing battery attributes"
+                break
+
+            self._parse_battery(attributes, version)
+            self._battery_version = version
+            self._battery_status_errors = 0
             return
 
-        if not 'data' in body or not 'attributes' in body['data']:
-            return
+        if self.is_electric or Feature.BATTERY_STATUS in self.features:
+            raise ValueError(errors)
+        self._note_battery_status_error(errors)
 
-        self._battery_status_errors = 0
-        battery_data = body['data']['attributes']
-        self.battery_capacity = battery_data.get('batteryCapacity')  # kWh
-        self.battery_level = battery_data.get('batteryLevel')  # %
-        self.battery_temperature = battery_data.get('batteryTemperature')  # Fahrenheit?
-        # same meaning as battery level, different scale. 240 = 100%
-        self.battery_bar_level = battery_data.get('batteryBarLevel')
-        self.instantaneous_power = battery_data.get('instantaneousPower')  # kW
-        self.charging_speed = ChargingSpeed(battery_data.get('chargePower'))
+    def _parse_battery(self, data, version):
+        self.battery_level = data.get('batteryLevel')
+        self.battery_capacity = data.get('batteryCapacity')
+        self.battery_temperature = data.get('batteryTemperature')
+        self.battery_bar_level = data.get('batteryBarLevel')
+        self.instantaneous_power = data.get('instantaneousPower')
+        self.range_hvac_off = data.get('rangeHvacOff')
+        # A parked or depleted EV can report zero. An omitted field is unknown.
+        autonomy = data.get('batteryAutonomy')
+        self.range_hvac_on = autonomy if autonomy is not None else data.get('rangeHvacOn')
+        self.charging_speed = ChargingSpeed(data.get('chargePower') if version == "v1" else None)
         self.charge_time_required_to_full = {
-            ChargingSpeed.FAST: battery_data.get('timeRequiredToFullFast'),
-            ChargingSpeed.NORMAL: battery_data.get('timeRequiredToFullNormal'),
-            ChargingSpeed.SLOW: battery_data.get('timeRequiredToFullSlow'),
-            ChargingSpeed.ADAPTIVE: None
+            ChargingSpeed.FAST: data.get('timeRequiredToFullFast'),
+            ChargingSpeed.NORMAL: data.get('timeRequiredToFullNormal'),
+            ChargingSpeed.SLOW: data.get('timeRequiredToFullSlow'),
+            ChargingSpeed.ADAPTIVE: data.get('chargingRemainingTime'),
         }
-        self.range_hvac_off = battery_data.get('rangeHvacOff')
-        self.range_hvac_on = battery_data.get('rangeHvacOn')
+        self._parse_charge_status(data)
+        for key, attribute in (
+            ("vehiclePlugTimestamp", "plugged_in_time"),
+            ("vehicleUnplugTimestamp", "unplugged_time"),
+            ("lastUpdateTime", "battery_status_last_updated"),
+        ):
+            value = data.get(key)
+            if isinstance(value, str):
+                try:
+                    setattr(self, attribute, datetime.datetime.fromisoformat(value.replace("Z", "+00:00")))
+                except ValueError:
+                    _LOGGER.debug("Invalid battery timestamp for %s", key)
 
-        if 'lastUpdateTime' in battery_data:
-            self.battery_status_last_updated = datetime.datetime.fromisoformat(battery_data['lastUpdateTime'].replace('Z','+00:00'))
-
-        # Everything below is EV-only
-        if self.range_hvac_on is None and Feature.BATTERY_STATUS not in self.features:
-            return
-
-        self.charging = ChargingStatus(battery_data.get('chargeStatus', 0))
-        self.plugged_in = PluggedStatus(battery_data.get('plugStatus', 0))
-        if 'vehiclePlugTimestamp' in battery_data:
-            self.plugged_in_time = datetime.datetime.fromisoformat(battery_data['vehiclePlugTimestamp'].replace('Z','+00:00'))
-        if 'vehicleUnplugTimestamp' in battery_data:
-            self.unplugged_time = datetime.datetime.fromisoformat(battery_data['vehicleUnplugTimestamp'].replace('Z','+00:00'))
-
-    def fetch_battery_status_ariya(self):
-        """Fetch battery data from Nissan's newer v3 battery-status API.
-
-        Originally added for the Ariya, this endpoint is also used by the
-        new Micra EV.
-        """
-        resp = self._get(
-            '{}v3/cars/{}/battery-status?canGen={}'.format(
-                self.session.settings['user_base_url'],
-                self.vin,
-                self.can_generation
-            ),
-            headers={'Content-Type': 'application/vnd.api+json'}
-        )
-
-        body = resp.json()
-        if 'errors' in body:
-            if Feature.BATTERY_STATUS in self.features:
-                raise ValueError(body['errors'])
-            self._note_battery_status_error(body['errors'])
-            return
-
-        if not 'data' in body or not 'attributes' in body['data']:
-            return
-
-        self._battery_status_errors = 0
-        battery_data = body['data']['attributes']
-
-        # Newer Nissan/Renault-derived vehicles may expose state of charge
-        # using different field names. Use the first populated value.
-        self.battery_level = battery_data.get('batteryLevel')
-        self.battery_capacity = battery_data.get('batteryCapacity')
-        self.battery_temperature = battery_data.get('batteryTemperature')
-        self.instantaneous_power = battery_data.get('instantaneousPower')
-
-        self.range_hvac_off = None
-        self.range_hvac_on = (
-            battery_data.get('batteryAutonomy')
-            or battery_data.get('rangeHvacOn')
-            or self.range_hvac_on
-        )
-
-        self.charging_speed = ChargingSpeed(None)
-        self.charge_time_required_to_full = {
-            ChargingSpeed.FAST: None,
-            ChargingSpeed.NORMAL: None,
-            ChargingSpeed.SLOW: None,
-            ChargingSpeed.ADAPTIVE: (
-                battery_data.get('chargingRemainingTime')
-                or self.charge_time_required_to_full[ChargingSpeed.NORMAL]
-            )
-        }
-
-        try:
-            self.plugged_in = PluggedStatus(battery_data.get('plugStatus', 0))
-        except (TypeError, ValueError):
-            _LOGGER.debug(
-                "Unknown plugStatus from v3 battery API: %s",
-                battery_data.get('plugStatus')
-            )
+    def _parse_charge_status(self, battery_data):
+        self.charging = self.plugged_in = None
+        plug_status = battery_data.get('plugStatus')
         charging_status = battery_data.get('chargingStatus')
-
         if charging_status is None:
             charging_status = battery_data.get('chargeStatus')
-
+        if plug_status is not None:
+            try:
+                self.plugged_in = PluggedStatus(plug_status)
+            except (TypeError, ValueError):
+                _LOGGER.debug("Unknown plug status: %s", plug_status)
         if charging_status is not None:
             try:
                 self.charging = ChargingStatus(charging_status)
             except (TypeError, ValueError):
-                _LOGGER.debug(
-                    "Unknown charging status from v3 battery API: %s",
-                    charging_status
-                )
-
-        if 'vehiclePlugTimestamp' in battery_data:
-            try:
-                self.plugged_in_time = datetime.datetime.fromisoformat(
-                    battery_data['vehiclePlugTimestamp'].replace('Z', '+00:00')
-                )
-            except (TypeError, ValueError):
-                pass
-
-        if 'vehicleUnplugTimestamp' in battery_data:
-            try:
-                self.unplugged_time = datetime.datetime.fromisoformat(
-                    battery_data['vehicleUnplugTimestamp'].replace('Z', '+00:00')
-                )
-            except (TypeError, ValueError):
-                pass
-
-        if 'lastUpdateTime' in battery_data:
-            try:
-                self.battery_status_last_updated = datetime.datetime.fromisoformat(
-                    battery_data['lastUpdateTime'].replace('Z', '+00:00')
-                )
-            except (TypeError, ValueError):
-                pass
+                _LOGGER.debug("Unknown charging status: %s", charging_status)
 
     def set_energy_unit_cost(self, cost):
         resp = self._post(
@@ -1274,6 +1328,8 @@ class Vehicle:
         """
         if response.status_code in (404, 501):
             return True
+        if response.status_code >= 400:
+            return False
         errors = body.get('errors') if isinstance(body, dict) else None
         if not isinstance(errors, list):
             return False

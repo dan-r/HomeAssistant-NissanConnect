@@ -6,12 +6,32 @@ from homeassistant.components.sensor import (
     SensorEntity,
 )
 from homeassistant.core import callback
-from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfTemperature, UnitOfTime, UnitOfVolume
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfLength, UnitOfPressure, UnitOfTemperature, UnitOfTime, UnitOfVolume
 from homeassistant.components.sensor import SensorStateClass
-from .base import KamereonEntity
+from .base import KamereonEntity, async_discover_entities
 from .kamereon import ChargingSpeed, Feature
 from .const import DOMAIN, DATA_VEHICLES, DATA_COORDINATOR_FETCH, DATA_COORDINATOR_STATISTICS
 _LOGGER = logging.getLogger(__name__)
+
+# Nissan does not identify the app's composite Brake System, 12 V Battery or
+# Electric Shift Control rows. Keep the underlying codes, including switches
+# and EV-specific codes, without guessing a subsystem, severity or voltage.
+RAW_LAMPS = {
+    "brakeFluidWarning": "brake_fluid_warning_raw",
+    "emergencyBrakingWarning": "emergency_braking_warning_raw",
+    "batteryLowWarning": "battery_low_warning_raw",
+    "batteryHighWarning": "battery_high_warning_raw",
+    "evBatteryLevelWarning": "ev_battery_level_warning_raw",
+    "oilPressureWarning": "oil_pressure_warning_raw",
+    "oilPressureSwitch": "oil_pressure_switch_raw",
+    "globalServWarning": "global_service_warning_raw",
+    "globalStopWarning": "global_stop_warning_raw",
+    "parkingLightWarning": "parking_light_warning_raw",
+    "lampRequest": "lamp_request_raw",
+    "afuFailure": "afu_failure_raw",
+    "evAlertCrbsFailureDisplay": "ev_alert_crbs_failure_display_raw",
+}
+WHEELS = {"fl": "front_left", "fr": "front_right", "rl": "rear_left", "rr": "rear_right"}
 
 
 async def async_setup_entry(hass, config, async_add_entities):
@@ -26,46 +46,107 @@ async def async_setup_entry(hass, config, async_add_entities):
 
     imperial_distance = config.data.get("imperial_distance", False)
 
-    for vehicle in data:
-        entities.append(TimestampSensor(coordinator, data[vehicle], 'last_updated', 'last_updated', 'mdi:clock-time-eleven-outline'))
-
-        if Feature.BATTERY_STATUS in data[vehicle].features or data[vehicle].range_hvac_on is not None:
-            entities.append(RangeSensor(coordinator, data[vehicle], True, imperial_distance))
-        if Feature.BATTERY_STATUS in data[vehicle].features:
-            entities.append(BatteryLevelSensor(coordinator, data[vehicle]))
-        if data[vehicle].charge_time_required_to_full[ChargingSpeed.NORMAL] is not None:
-            entities += [ChargeTimeRequiredSensor(coordinator, data[vehicle], ChargingSpeed.NORMAL),
-                         ChargeTimeRequiredSensor(coordinator, data[vehicle], ChargingSpeed.FAST)]
-        if data[vehicle].charge_time_required_to_full[ChargingSpeed.ADAPTIVE] is not None:
-            entities.append(ChargeTimeRequiredSensor(coordinator, data[vehicle], ChargingSpeed.ADAPTIVE))
-        if data[vehicle].range_hvac_off is not None:
-            entities.append(RangeSensor(coordinator, data[vehicle], False, imperial_distance))
-        if data[vehicle].fuel_autonomy is not None:
-            entities.append(FuelRangeSensor(coordinator, data[vehicle], imperial_distance))
-        if data[vehicle].fuel_quantity is not None and Feature.BATTERY_STATUS not in data[vehicle].features:
-            entities.append(FuelQuantitySensor(coordinator, data[vehicle]))
-        if data[vehicle].fuel_level is not None:
-            entities.append(FuelLevelSensor(coordinator, data[vehicle]))
-        if data[vehicle].internal_temperature is not None:
-            entities.append(InternalTemperatureSensor(coordinator, data[vehicle]))
-        if data[vehicle].external_temperature is not None:
-            entities.append(ExternalTemperatureSensor(coordinator, data[vehicle]))
-        if Feature.DRIVING_JOURNEY_HISTORY in data[vehicle].features:
+    for vehicle in data.values():
+        entities.append(TimestampSensor(coordinator, vehicle, 'last_updated', 'last_updated', 'mdi:clock-time-eleven-outline'))
+        if Feature.DRIVING_JOURNEY_HISTORY in vehicle.features:
             entities += [
-                StatisticSensor(coordinator_stats, data[vehicle], 'daily', lambda x: x.total_distance, 'daily_distance', 'mdi:map-marker-distance', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 0, imperial_distance),
-                StatisticSensor(coordinator_stats, data[vehicle], 'daily', lambda x: x.trip_count, 'daily_trips', 'mdi:hiking', None, None, 0),
-                StatisticSensor(coordinator_stats, data[vehicle], 'monthly', lambda x: x.total_distance, 'monthly_distance', 'mdi:map-marker-distance', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 0, imperial_distance),
-                StatisticSensor(coordinator_stats, data[vehicle], 'monthly', lambda x: x.trip_count, 'monthly_trips', 'mdi:hiking',  None, None, 0),
+                StatisticSensor(coordinator_stats, vehicle, 'daily', lambda x: x.total_distance, 'daily_distance', 'mdi:map-marker-distance', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 0, imperial_distance),
+                StatisticSensor(coordinator_stats, vehicle, 'daily', lambda x: x.trip_count, 'daily_trips', 'mdi:hiking', None, None, 0),
+                StatisticSensor(coordinator_stats, vehicle, 'monthly', lambda x: x.total_distance, 'monthly_distance', 'mdi:map-marker-distance', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 0, imperial_distance),
+                StatisticSensor(coordinator_stats, vehicle, 'monthly', lambda x: x.trip_count, 'monthly_trips', 'mdi:hiking',  None, None, 0),
             ]
-            if Feature.BATTERY_STATUS in data[vehicle].features:
+            if Feature.BATTERY_STATUS in vehicle.features:
                 entities += [
-                    StatisticSensor(coordinator_stats, data[vehicle], 'daily', lambda x: x.total_distance / x.consumed_electricity, 'daily_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance, state_class=SensorStateClass.MEASUREMENT),
-                    StatisticSensor(coordinator_stats, data[vehicle], 'monthly', lambda x: x.total_distance / x.consumed_electricity, 'monthly_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance, state_class=SensorStateClass.MEASUREMENT),
+                    StatisticSensor(coordinator_stats, vehicle, 'daily', lambda x: x.total_distance / x.consumed_electricity, 'daily_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance, state_class=SensorStateClass.MEASUREMENT),
+                    StatisticSensor(coordinator_stats, vehicle, 'monthly', lambda x: x.total_distance / x.consumed_electricity, 'monthly_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance, state_class=SensorStateClass.MEASUREMENT),
                 ]
 
-        entities.append(OdometerSensor(coordinator, data[vehicle], imperial_distance))
+        entities.append(OdometerSensor(coordinator, vehicle, imperial_distance))
 
-    async_add_entities(entities, update_before_add=True)
+    def discover(vehicle, add):
+        if "globalTargetTemperature" in vehicle.repeat_climate_settings:
+            add(RepeatClimateTargetSensor)
+        if "sunroofStatus" in vehicle.security_status:
+            # Nissan sometimes reports "invalid", which does not mean closed.
+            add(RawDiagnosticSensor, "security_status", "sunroofStatus", "sunroof_status_raw")
+        for field, name in RAW_LAMPS.items():
+            if field in vehicle.warning_lamps:
+                add(RawDiagnosticSensor, "warning_lamps", field, name)
+        for prefix, position in WHEELS.items():
+            if prefix + "Pressure" in vehicle.tyre_readings:
+                add(TyrePressureSensor, prefix, position)
+            if prefix + "Status" in vehicle.tyre_readings:
+                # The meaning of the per-wheel status codes is still undocumented.
+                add(RawDiagnosticSensor, "tyre_readings", prefix + "Status", f"{position}_tyre_status_raw")
+
+        has_battery_service = Feature.BATTERY_STATUS in vehicle.features
+        if has_battery_service or vehicle.range_hvac_on is not None:
+            add(RangeSensor, True, imperial_distance)
+        if has_battery_service or vehicle.battery_level is not None:
+            add(BatteryLevelSensor)
+        for speed in (ChargingSpeed.NORMAL, ChargingSpeed.FAST, ChargingSpeed.ADAPTIVE):
+            if vehicle.charge_time_required_to_full.get(speed) is not None:
+                add(ChargeTimeRequiredSensor, speed)
+        if vehicle.range_hvac_off is not None:
+            add(RangeSensor, False, imperial_distance)
+        if not vehicle.is_electric:
+            if vehicle.fuel_autonomy is not None:
+                add(FuelRangeSensor, imperial_distance)
+            if vehicle.fuel_quantity is not None and not has_battery_service:
+                add(FuelQuantitySensor)
+            if vehicle.fuel_level is not None:
+                add(FuelLevelSensor)
+        if vehicle.has_internal_temperature or vehicle.internal_temperature is not None:
+            add(InternalTemperatureSensor)
+        if vehicle.external_temperature is not None:
+            add(ExternalTemperatureSensor)
+
+    async_discover_entities(config, coordinator, data, async_add_entities, discover, entities)
+
+
+class RawDiagnosticSensor(KamereonEntity, SensorEntity):
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, vehicle, source, field, name):
+        super().__init__(coordinator, vehicle)
+        self._source = source
+        self._field = field
+        self._attr_translation_key = name
+
+    @property
+    def native_value(self):
+        return getattr(self.vehicle, self._source).get(self._field)
+
+
+class TyrePressureSensor(KamereonEntity, SensorEntity):
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.PRESSURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfPressure.BAR
+    _attr_suggested_unit_of_measurement = UnitOfPressure.BAR
+
+    def __init__(self, coordinator, vehicle, prefix, position):
+        super().__init__(coordinator, vehicle)
+        self._field = prefix + "Pressure"
+        # The translation key also forms the existing entity registry unique ID.
+        self._attr_translation_key = f"{position}_tyre_pressure_raw"
+
+    @property
+    def native_value(self):
+        millibars = self.vehicle.tyre_readings.get(self._field)
+        if type(millibars) not in (int, float) or not math.isfinite(millibars) or millibars < 0:
+            return None
+        return millibars / 1000
+
+
+class RepeatClimateTargetSensor(KamereonEntity, SensorEntity):
+    _attr_translation_key = "repeat_climate_target"
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+
+    @property
+    def native_value(self):
+        return self.vehicle.repeat_climate_settings.get("globalTargetTemperature")
 
 
 class BatteryLevelSensor(KamereonEntity, SensorEntity):

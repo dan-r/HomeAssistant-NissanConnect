@@ -55,6 +55,9 @@ def _micra(requests_mock, services=MICRA_SERVICES, model="MICRA"):
     requests_mock.get(f"{CAR_BASE_URL}v2/cars/TEST-VIN/cockpit", json={"data": {
         "type": "Car", "id": "TEST-VIN", "attributes": {
             "fuelQuantity": 0.0, "totalMileage": 12345.0}}})
+    # Exercise a gateway without saved timers (no real Micra sample yet).
+    requests_mock.get(f"{CAR_BASE_URL}v1/cars/TEST-VIN/hvac-settings", status_code=501,
+                      json=GATEWAY_NOT_IMPLEMENTED)
     # What the real car answers if the lock status is requested anyway
     requests_mock.get(f"{CAR_BASE_URL}v1/cars/TEST-VIN/lock-status", status_code=404,
                       json={"errors": [{"status": "Not Found", "code": "404"}]})
