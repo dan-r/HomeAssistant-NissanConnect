@@ -71,7 +71,8 @@ def leaf_session(requests_mock, request):
                       json={"userId": "owner"})
     requests_mock.get(session.settings["user_base_url"] + "v5/users/owner/cars", json={"data": [
         {"vin": "NEW", "modelName": "Leaf", "modelCode": request.param, "iceEvFlag": "EV",
-         "canGeneration": "C1A_HS EVO", "services": [{"id": 420, "activationState": "ACTIVATED"}]},
+         "canGeneration": "C1A_HS EVO", "services": [
+             {"id": code, "activationState": "ACTIVATED"} for code in (420, 874, 875, 883, 886, 891)]},
         {"vin": "OLD", "modelName": "Leaf", "modelCode": "ZE1", "iceEvFlag": "EV",
          "canGeneration": "GEN3", "services": [{"id": 319, "activationState": "ACTIVATED"}]},
     ]})

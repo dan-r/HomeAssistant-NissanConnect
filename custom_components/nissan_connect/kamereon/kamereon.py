@@ -481,6 +481,41 @@ class Vehicle:
     def session(self):
         return _registry[USERS][self.user_id]
 
+    @staticmethod
+    def _resolve_services(services):
+        """Resolve active services independently, including mixed catalogues."""
+        active = {str(service.get("id")) for service in services
+                  if service.get("activationState") == "ACTIVATED"}
+        features = {feature for feature in Feature if feature.value in active}
+        # NissanConnect's renumbered catalogue (#180). Only the explicit
+        # horn and lights service grants the corresponding command.
+        if "883" in active:
+            features.add(Feature.HORN_AND_LIGHTS)
+        if Feature.REMOTE_STATUS_CHECK in features:
+            features.add(Feature.LOCK_STATUS_CHECK)
+            if "891" in active:
+                features.add(Feature.DRIVING_JOURNEY_HISTORY)
+
+        # Retain only numeric service IDs for diagnostics, never the payload.
+        known = {feature.value for feature in features} | {"883", "891"}
+        unknown = sorted(code for code in active - known if code.isdecimal())
+        return sorted(features, key=lambda feature: feature.value), unknown
+
+    @property
+    def can_read_location(self):
+        # Service 874 allows reading the last position. A wake-up still
+        # requires the original MY_CAR_FINDER service.
+        return Feature.MY_CAR_FINDER in self.features or Feature.CAR_LOCATION in self.features
+
+    @property
+    def can_read_hvac(self):
+        # Micras can have just CLIMATE_ON_OFF. Remote status also exposes
+        # readings, but says nothing about setting a target temperature.
+        return any(feature in self.features for feature in (
+            Feature.INTERIOR_TEMP_SETTINGS, Feature.TEMPERATURE,
+            Feature.CLIMATE_ON_OFF, Feature.REMOTE_STATUS_CHECK,
+        ))
+
     def __init__(self, data, user_id):
         self._refresh_fetch_lock = threading.Lock()
         self._cockpit_version = None
@@ -489,19 +524,7 @@ class Vehicle:
         
         self.user_id = user_id
         self.vin = data['vin'].upper()
-        self.features = []
-        declared = set()
-
-        # Try to parse every feature, but dont fail if we dont recognise one
-        for u in data.get('services', []):
-            if u['activationState'] == "ACTIVATED":
-                declared.add(str(u['id']))
-                try:
-                    self.features.append(Feature(str(u['id'])))
-                except ValueError:
-                    _LOGGER.debug(f"Unknown feature {str(u['id'])}")
-                    pass
-        
+        self.features, self.unknown_service_ids = self._resolve_services(data.get('services', []))
         _LOGGER.debug("Active features: %s", self.features)
 
         self.can_generation = data.get('canGeneration')
@@ -515,26 +538,6 @@ class Vehicle:
         self.model_name = data.get('modelName')
         self.model_code = data.get('modelCode')
         self.model_year = data.get('modelYear')
-        # Recent models (Qashqai 2025, Patrol Y63) report a renumbered service
-        # catalog with no names. The numbers below follow the service names
-        # the NissanConnect app itself uses for them: 874 car location, 886
-        # remote status check, 883 horn and lights, 891 driving history. See
-        # issue #89 and PR #111. The temperature endpoint has no ID of its
-        # own, so it follows the remote status check, which the app uses to
-        # show the climate status.
-        if Feature.MY_CAR_FINDER not in self.features:
-            renumbered = {'874': Feature.MY_CAR_FINDER, '886': Feature.LOCK_STATUS_CHECK,
-                          '883': Feature.HORN_AND_LIGHTS}
-            found = [f for i, f in renumbered.items() if i in declared]
-            if '886' in declared:
-                found.append(Feature.TEMPERATURE)
-                if '891' in declared:
-                    found.append(Feature.DRIVING_JOURNEY_HISTORY)
-            for feature in found:
-                if feature not in self.features:
-                    self.features.append(feature)
-            if found:
-                _LOGGER.debug("Features from renumbered catalog: %s", found)
         self.nickname = data.get('nickname')
         self.phase = data.get('phase')
         self.picture_url = data.get('pictureURL')
@@ -725,7 +728,7 @@ class Vehicle:
         return body
 
     def fetch_location(self):
-        if Feature.MY_CAR_FINDER not in self.features and not self.is_ze2_leaf:
+        if not self.can_read_location:
             return
         
         resp = self._get(
@@ -753,7 +756,7 @@ class Vehicle:
         return body
 
     def fetch_lock_status(self):
-        if Feature.LOCK_STATUS_CHECK not in self.features and not self.is_ze2_leaf:
+        if Feature.LOCK_STATUS_CHECK not in self.features:
             return
         if self.is_ze2_leaf:
             self.security_status = {}
@@ -1007,13 +1010,9 @@ class Vehicle:
         self.climate_timers = timers
 
     def fetch_hvac_status(self):
-        # The new Micra only lists CLIMATE_ON_OFF, not the two temperature
-        # services, yet its hvac-status endpoint answers.
-        if (Feature.INTERIOR_TEMP_SETTINGS not in self.features
-                and Feature.TEMPERATURE not in self.features
-                and Feature.CLIMATE_ON_OFF not in self.features and not self.is_ze2_leaf):
+        if not self.can_read_hvac:
             return
-        
+
         resp = self._get(
             '{}v1/cars/{}/hvac-status'.format(self.session.settings['car_adapter_base_url'], self.vin),
             headers={'Content-Type': 'application/vnd.api+json'}
