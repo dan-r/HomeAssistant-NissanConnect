@@ -2,6 +2,31 @@ from homeassistant.helpers.entity import Entity, DeviceInfo
 from homeassistant.core import callback
 from .const import DOMAIN
 
+
+@callback
+def async_discover_entities(entry, coordinator, vehicles, async_add_entities, discover, initial=()):
+    """Add entities once, including fields first seen after a failed or partial fetch."""
+    seen = set()
+
+    @callback
+    def add_new(entities=()):
+        pending = list(entities)
+        for vehicle in vehicles.values():
+            def add(entity_class, *args):
+                # Constructor arguments identify the field, wheel or timer slot.
+                key = (vehicle.vin, entity_class, args)
+                if key not in seen:
+                    pending.append(entity_class(coordinator, vehicle, *args))
+                    seen.add(key)
+
+            discover(vehicle, add)
+        if pending:
+            async_add_entities(pending, update_before_add=True)
+
+    add_new(initial)
+    entry.async_on_unload(coordinator.async_add_listener(add_new))
+
+
 class KamereonEntity(Entity):
     """Base class for all Kamereon car entities."""
 

@@ -2,7 +2,7 @@
 from homeassistant.components.binary_sensor import BinarySensorEntity, BinarySensorDeviceClass
 from homeassistant.const import EntityCategory
 
-from .base import KamereonEntity
+from .base import KamereonEntity, async_discover_entities
 from .kamereon import ChargingStatus, PluggedStatus, LockStatus, Feature
 from .const import DOMAIN, DATA_VEHICLES, DATA_COORDINATOR_FETCH
 
@@ -50,37 +50,41 @@ async def async_setup_entry(hass, config, async_add_entities):
     data = hass.data[DOMAIN][account_id][DATA_VEHICLES]
     coordinator = hass.data[DOMAIN][account_id][DATA_COORDINATOR_FETCH]
 
-    entities = []
+    async_discover_entities(config, coordinator, data, async_add_entities, _discover_binary_sensors)
 
-    for vehicle in data.values():
-        has_battery_service = Feature.BATTERY_STATUS in vehicle.features
-        if has_battery_service or (vehicle.is_ze2_leaf and vehicle.charging is not None):
-            entities.append(ChargingStatusEntity(coordinator, vehicle))
-        if has_battery_service or (vehicle.is_ze2_leaf and vehicle.plugged_in is not None):
-            entities.append(PluggedStatusEntity(coordinator, vehicle))
-        if Feature.LOCK_STATUS_CHECK in vehicle.features or (vehicle.is_ze2_leaf and vehicle.lock_status is not None):
-            entities.append(LockStatusEntity(coordinator, vehicle))
-        if vehicle.is_ze2_leaf:
-            for slot in range(1, 6):
-                entities.append(ClimateTimerEntity(coordinator, vehicle, slot))
-            for field, name in REPEAT_CLIMATE_OPTIONS.items():
-                entities.append(RepeatClimateOptionEntity(coordinator, vehicle, field, name))
-            for key, (name, device_class) in OPENINGS.items():
-                if vehicle.security_status.get(key) in ("open", "closed"):
-                    entities.append(SecurityEntity(coordinator, vehicle, key, name, device_class, "open", "closed"))
-            for key, name in LOCKS.items():
-                entities.append(SecurityEntity(coordinator, vehicle, key, name, BinarySensorDeviceClass.LOCK, "unlocked", "locked"))
-            for name, device_class in (("any_door", BinarySensorDeviceClass.DOOR),
-                                       ("any_window", BinarySensorDeviceClass.WINDOW)):
-                entities.append(OpeningGroupEntity(coordinator, vehicle, name, device_class))
-            entities.append(SecurityEntity(coordinator, vehicle, "hazardLampStatus", "hazard_lamps",
-                                           BinarySensorDeviceClass.LIGHT, "on", "off"))
-            for key, name in PROBLEM_LAMPS.items():
-                entities.append(WarningLampEntity(coordinator, vehicle, key, name))
-            if vehicle.hvac_status is not None:
-                entities.append(ClimateActiveEntity(coordinator, vehicle))
 
-    async_add_entities(entities, update_before_add=True)
+def _discover_binary_sensors(vehicle, add):
+    has_battery_service = Feature.BATTERY_STATUS in vehicle.features
+    if has_battery_service or vehicle.charging is not None:
+        add(ChargingStatusEntity)
+    if has_battery_service or vehicle.plugged_in is not None:
+        add(PluggedStatusEntity)
+    if Feature.LOCK_STATUS_CHECK in vehicle.features or vehicle.lock_status is not None:
+        add(LockStatusEntity)
+    if vehicle.hvac_status is not None:
+        add(ClimateActiveEntity)
+    for slot in vehicle.climate_timers:
+        add(ClimateTimerEntity, slot)
+    for field, name in REPEAT_CLIMATE_OPTIONS.items():
+        if vehicle.repeat_climate_settings.get(field) in (0, 1):
+            add(RepeatClimateOptionEntity, field, name)
+
+    security = vehicle.security_status
+    for key, (name, device_class) in OPENINGS.items():
+        if security.get(key) in ("open", "closed"):
+            add(SecurityEntity, key, name, device_class, "open", "closed")
+            if device_class == BinarySensorDeviceClass.DOOR:
+                add(OpeningGroupEntity, "any_door", device_class)
+            elif device_class == BinarySensorDeviceClass.WINDOW:
+                add(OpeningGroupEntity, "any_window", device_class)
+    for key, name in LOCKS.items():
+        if security.get(key) in ("unlocked", "locked"):
+            add(SecurityEntity, key, name, BinarySensorDeviceClass.LOCK, "unlocked", "locked")
+    if security.get("hazardLampStatus") in ("on", "off"):
+        add(SecurityEntity, "hazardLampStatus", "hazard_lamps", BinarySensorDeviceClass.LIGHT, "on", "off")
+    for key, name in PROBLEM_LAMPS.items():
+        if key in vehicle.warning_lamps:
+            add(WarningLampEntity, key, name)
 
 
 class ChargingStatusEntity(KamereonEntity, BinarySensorEntity):

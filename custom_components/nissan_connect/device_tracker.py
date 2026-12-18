@@ -4,7 +4,6 @@ import logging
 from homeassistant.components.device_tracker import TrackerEntity
 from homeassistant.components.device_tracker.const import SourceType
 from .base import KamereonEntity
-from .kamereon import Feature
 from .const import DOMAIN, DATA_COORDINATOR_FETCH, DATA_VEHICLES
 
 _LOGGER = logging.getLogger(__name__)
@@ -15,12 +14,10 @@ async def async_setup_entry(hass, entry, async_add_entities):
     data = hass.data[DOMAIN][account_id][DATA_VEHICLES]
     coordinator = hass.data[DOMAIN][account_id][DATA_COORDINATOR_FETCH]
 
-    entities = []
-
-    for vehicle in data:
-        if Feature.MY_CAR_FINDER in data[vehicle].features or (data[vehicle].is_ze2_leaf and data[vehicle].location is not None):
-            entities.append(KamereonDeviceTracker(coordinator, data[vehicle]))
-
+    entities = [
+        KamereonDeviceTracker(coordinator, vehicle)
+        for vehicle in data.values() if vehicle.can_read_location or vehicle.location is not None
+    ]
     async_add_entities(entities, update_before_add=True)
 
 

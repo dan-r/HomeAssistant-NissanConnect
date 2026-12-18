@@ -199,7 +199,7 @@ async def test_ze2_reads_optional_status_without_legacy_services(requests_mock, 
     new.tyre_readings["flPressure"] = 0
     assert pressure.native_value == 0
     assert entities["rear_right_tyre_status_raw"].native_value == 2
-    assert entities["rear_right_tyre_pressure_raw"].native_value is None
+    assert "rear_right_tyre_pressure_raw" not in entities
     assert entities["front_right_window"].is_on is False
     assert "rear_left_window" not in entities
     requests_mock.get(base + "lock-status", json={"data": {"attributes": timestamp}})

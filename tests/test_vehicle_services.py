@@ -138,3 +138,73 @@ def test_optional_read_recovers_after_error(gateway, status):
     assert vehicle.hvac_status is False
     assert vehicle.hvac_equipment == {"frontDefrostMode": 0}
     assert gateway.call_count == 2
+
+
+async def test_discovery_after_partial_setup_is_per_vehicle_and_idempotent(hass, gateway):
+    from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+    from custom_components.nissan_connect import binary_sensor, sensor
+
+    cars = {vin: vehicle_with_services(886, vin=vin) for vin in ("FIRST", "SECOND")}
+    coordinator = DataUpdateCoordinator(hass, Mock(), config_entry=None, name="test")
+    hass.data["nissan_connect"] = {"owner": {
+        "vehicles": cars, "coordinator_fetch": coordinator, "coordinator_statistics": Mock(),
+    }}
+    config = Mock(data={"email": "owner"})
+    entities = []
+
+    def add(new, **kwargs):
+        entities.extend(new)
+
+    for platform in (sensor, binary_sensor):
+        await platform.async_setup_entry(hass, config, add)
+    initial = {e.translation_key for e in entities}
+    assert not initial.intersection({"abs_warning", "front_left_door", "climate_timer", "battery_level", "charging"})
+
+    def fetch(method, url, **kwargs):
+        assert method == "GET"
+        data = {
+            "lock-status": {"doorStatusFrontLeft": "open", "doorStatusFrontRight": "closed"},
+            "pressure": {"frPressure": 2750},
+            "health-status": {"malfunctionIndicatorLamps": {"absWarning": 0}},
+            "hvac-settings": {"schedules": [{"id": 3, "activated": False}]},
+            "hvac-status": {"internalTemperature": 25, "hvacStatus": "off"},
+            "battery-status": {"batteryLevel": 0, "chargeStatus": 0, "plugStatus": 0},
+        }
+        response = Mock(status_code=200)
+        response.json.return_value = {"data": {"attributes": data[url.split("/")[-1]]}}
+        return response
+
+    gateway.side_effect = fetch
+    for car in cars.values():
+        car.fetch_lock_status()
+        car.fetch_tyre_pressure()
+        car.fetch_health_status()
+        car.fetch_climate_timers()
+        car.fetch_hvac_status()
+        car.fetch_battery_status()
+        coordinator.async_set_updated_data(True)
+        coordinator.async_set_updated_data(True)
+
+    for car in cars.values():
+        added = [e for e in entities if e.vehicle is car and e.translation_key not in initial]
+        assert len(added) == len({e.unique_id for e in added})
+        found = {e.translation_key: e for e in added}
+        assert found["climate_timer"].translation_placeholders == {"slot": "3"}
+        assert found["climate_timer"].is_on is False
+        assert found["front_right_tyre_pressure_raw"].native_value == 2.75
+        assert found["abs_warning"].is_on is False
+        assert found["any_door"].is_on is True
+        assert found["climate_active"].is_on is False
+        assert found["internal_temperature"].native_value == 25
+        assert found["battery_level"].state == 0
+        assert found["charging"].is_on is False
+        assert found["plugged"].is_on is False
+        assert "any_window" not in found
+        assert "airbag_warning" not in found
+
+    for call in config.async_on_unload.call_args_list:
+        call.args[0]()
+    count = len(entities)
+    cars["FIRST"].warning_lamps["airbagWarning"] = 1
+    coordinator.async_set_updated_data(True)
+    assert len(entities) == count
