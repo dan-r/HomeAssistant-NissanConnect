@@ -491,10 +491,8 @@ class Vehicle:
         # horn and lights service grants the corresponding command.
         if "883" in active:
             features.add(Feature.HORN_AND_LIGHTS)
-        if Feature.REMOTE_STATUS_CHECK in features:
-            features.add(Feature.LOCK_STATUS_CHECK)
-            if "891" in active:
-                features.add(Feature.DRIVING_JOURNEY_HISTORY)
+        if Feature.REMOTE_STATUS_CHECK in features and "891" in active:
+            features.add(Feature.DRIVING_JOURNEY_HISTORY)
 
         # Retain only numeric service IDs for diagnostics, never the payload.
         known = {feature.value for feature in features} | {"883", "891"}
@@ -506,6 +504,12 @@ class Vehicle:
         # Service 874 allows reading the last position. A wake-up still
         # requires the original MY_CAR_FINDER service.
         return Feature.MY_CAR_FINDER in self.features or Feature.CAR_LOCATION in self.features
+
+    @property
+    def can_read_lock_status(self):
+        # Remote status warrants a read. Only service 2021 or an actual
+        # lock reading warrants a lock sensor.
+        return Feature.LOCK_STATUS_CHECK in self.features or Feature.REMOTE_STATUS_CHECK in self.features
 
     @property
     def can_read_hvac(self):
@@ -748,7 +752,7 @@ class Vehicle:
         return body
 
     def fetch_lock_status(self):
-        if Feature.LOCK_STATUS_CHECK not in self.features:
+        if not self.can_read_lock_status:
             return
         self.security_status = {}
         self.lock_status = None
@@ -1010,8 +1014,15 @@ class Vehicle:
         self.climate_timers = {}
         self.repeat_climate_settings = {}
         settings = self._read_car_attributes("hvac-settings")
-        timers = {timer['id']: timer for timer in settings.get('schedules', [])
-                  if isinstance(timer, dict) and 'id' in timer}
+        timers = {}
+        for timer in settings.get("schedules") or []:
+            if not isinstance(timer, dict):
+                continue
+            slot = timer.get("id")
+            if isinstance(slot, str) and slot.isdecimal():
+                slot = int(slot)
+            if type(slot) is int and slot > 0:
+                timers[slot] = timer
         self.repeat_climate_settings = {k: settings[k] for k in (
             'globalTargetTemperature', 'frontLeftSeatControl', 'frontRightSeatControl',
             'frontDefrostMode', 'rearDefrostMode', 'steeringHeaterControl',

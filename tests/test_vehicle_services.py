@@ -18,7 +18,7 @@ def test_remote_status_does_not_grant_controls():
     vehicle = vehicle_with_services(874, "886", 891)
     assert vehicle.can_read_location
     assert vehicle.can_read_hvac
-    assert Feature.LOCK_STATUS_CHECK in vehicle.features
+    assert vehicle.can_read_lock_status
     assert Feature.DRIVING_JOURNEY_HISTORY in vehicle.features
     assert not set(vehicle.features).intersection({
         Feature.APP_DOOR_LOCKING, Feature.HORN_AND_LIGHTS,
@@ -158,6 +158,7 @@ async def test_discovery_after_partial_setup_is_per_vehicle_and_idempotent(hass,
     for platform in (sensor, binary_sensor):
         await platform.async_setup_entry(hass, config, add)
     initial = {e.translation_key for e in entities}
+    assert "doors_locked" not in initial
     assert not initial.intersection({"abs_warning", "front_left_door", "climate_timer", "battery_level", "charging"})
 
     def fetch(method, url, **kwargs):
@@ -166,7 +167,7 @@ async def test_discovery_after_partial_setup_is_per_vehicle_and_idempotent(hass,
             "lock-status": {"doorStatusFrontLeft": "open", "doorStatusFrontRight": "closed"},
             "pressure": {"frPressure": 2750},
             "health-status": {"malfunctionIndicatorLamps": {"absWarning": 0}},
-            "hvac-settings": {"schedules": [{"id": 3, "activated": False}]},
+            "hvac-settings": {"schedules": [{"id": "3", "activated": False}, {"id": None}]},
             "hvac-status": {"internalTemperature": 25, "hvacStatus": "off"},
             "battery-status": {"batteryLevel": 0, "chargeStatus": 0, "plugStatus": 0},
         }
@@ -189,6 +190,7 @@ async def test_discovery_after_partial_setup_is_per_vehicle_and_idempotent(hass,
         added = [e for e in entities if e.vehicle is car and e.translation_key not in initial]
         assert len(added) == len({e.unique_id for e in added})
         found = {e.translation_key: e for e in added}
+        assert "doors_locked" not in found
         assert found["climate_timer"].translation_placeholders == {"slot": "3"}
         assert found["climate_timer"].is_on is False
         assert found["front_right_tyre_pressure_raw"].native_value == 2.75

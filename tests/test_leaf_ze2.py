@@ -106,7 +106,10 @@ async def test_leaf_battery_entities(requests_mock, leaf_session, level, km, sta
     for platform in (sensor, binary_sensor):
         add_entities = Mock()
         await platform.async_setup_entry(hass, Mock(data={"email": "owner"}), add_entities)
-        entities.update({e.translation_key: e for e in add_entities.call_args.args[0]})
+        if platform is binary_sensor and status is None:
+            add_entities.assert_not_called()
+        else:
+            entities.update({e.translation_key: e for e in add_entities.call_args.args[0]})
 
     assert entities["battery_level"].state == level
     assert entities["range_ac_on"].native_value == km

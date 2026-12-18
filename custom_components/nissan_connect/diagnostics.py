@@ -45,9 +45,10 @@ def _vehicle_diagnostics(vehicle):
         for key, value in vars(vehicle).items()
         if not key.startswith("_")
     }
-    # Which cockpit API the car's gateway serves matters when debugging
+    # Include endpoint choices without exposing request URLs or identifiers.
     data["cockpit_version"] = _serialize(getattr(vehicle, "_cockpit_version", None))
     data["battery_version"] = getattr(vehicle, "_battery_version", None)
+    data["unsupported_resources"] = sorted(vehicle._unsupported_resources)
     data["last_updated"] = _serialize(vehicle.last_updated)
     return data
 
