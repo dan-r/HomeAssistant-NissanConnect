@@ -119,6 +119,7 @@
             "fuel_range": {
                 "name": "Autonomia (carburante)"
             },
+            "last_notification": {"name": "Ultima notifica"},
             "fuel_quantity": {
                 "name": "Quantità di carburante"
             },

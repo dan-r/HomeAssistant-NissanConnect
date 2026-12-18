@@ -9,6 +9,7 @@ from homeassistant.core import callback
 from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfTemperature, UnitOfTime, UnitOfVolume
 from homeassistant.components.sensor import SensorStateClass
 from .base import KamereonEntity
+from homeassistant.util import dt as dt_util
 from .kamereon import ChargingSpeed, Feature
 from .const import DOMAIN, DATA_VEHICLES, DATA_COORDINATOR_FETCH, DATA_COORDINATOR_STATISTICS
 _LOGGER = logging.getLogger(__name__)
@@ -28,6 +29,8 @@ async def async_setup_entry(hass, config, async_add_entities):
 
     for vehicle in data:
         entities.append(TimestampSensor(coordinator, data[vehicle], 'last_updated', 'last_updated', 'mdi:clock-time-eleven-outline'))
+        if data[vehicle].notifications is not None:
+            entities.append(LastNotificationSensor(coordinator, data[vehicle]))
 
         if Feature.BATTERY_STATUS in data[vehicle].features or data[vehicle].range_hvac_on is not None:
             entities.append(RangeSensor(coordinator, data[vehicle], True, imperial_distance))
@@ -371,6 +374,33 @@ class ChargeTimeRequiredSensor(KamereonEntity, SensorEntity):
     def icon(self):
         """Icon of the sensor."""
         return "mdi:battery-clock"
+
+
+class LastNotificationSensor(KamereonEntity, SensorEntity):
+    """Time of the latest notification the vehicle sent.
+
+    The kind and category of the latest notifications are attributes. Their
+    text is not exposed, as it can hold addresses.
+    """
+    _attr_translation_key = "last_notification"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:bell-outline"
+
+    @property
+    def native_value(self):
+        notifications = self.vehicle.notifications
+        return dt_util.parse_datetime(notifications[0]['timestamp']) if notifications else None
+
+    @property
+    def extra_state_attributes(self):
+        notifications = self.vehicle.notifications or []
+        latest = notifications[0] if notifications else {}
+        return {
+            'key': latest.get('key'),
+            'category': latest.get('category'),
+            'status': latest.get('status'),
+            'recent': notifications[:10],
+        }
 
 
 class TimestampSensor(KamereonEntity, SensorEntity):
