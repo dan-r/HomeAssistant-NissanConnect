@@ -71,7 +71,8 @@
             },
             "plugged": {
                 "name": "Collegata"
-            }
+            },
+        "tyre_warning": {"name": "Avviso pressione gomme"}
         },
         "button": {
             "flash_lights": {
@@ -154,7 +155,11 @@
             },
             "monthly_trips": {
                 "name": "Viaggi mensili"
-            }
+            },
+        "tyre_pressure_fl": {"name": "Pressione gomma anteriore sinistra"},
+        "tyre_pressure_fr": {"name": "Pressione gomma anteriore destra"},
+        "tyre_pressure_rl": {"name": "Pressione gomma posteriore sinistra"},
+        "tyre_pressure_rr": {"name": "Pressione gomma posteriore destra"}
         }
     },
     "selector": {

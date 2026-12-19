@@ -21,6 +21,8 @@ async def async_setup_entry(hass, config, async_add_entities):
                          PluggedStatusEntity(coordinator, data[vehicle])]
         if Feature.LOCK_STATUS_CHECK in data[vehicle].features:
             entities += [LockStatusEntity(coordinator, data[vehicle])]
+        if data[vehicle].tyre_warning is not None:
+            entities += [TyreWarningEntity(coordinator, data[vehicle])]
 
     async_add_entities(entities, update_before_add=True)
 
@@ -98,3 +100,12 @@ class LockStatusEntity(KamereonEntity, BinarySensorEntity):
         if self.vehicle.lock_status is None:
             return None
         return self.vehicle.lock_status == LockStatus.UNLOCKED
+
+class TyreWarningEntity(KamereonEntity, BinarySensorEntity):
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_translation_key = "tyre_warning"
+    _attr_icon = "mdi:car-tire-alert"
+
+    @property
+    def is_on(self):
+        return self.vehicle.tyre_warning
