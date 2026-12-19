@@ -555,6 +555,7 @@ class Vehicle:
         self.fuel_autonomy = None
         self.fuel_consumption = None
         self.fuel_economy = None
+        self.restrictions = None
         self.fuel_level = None
         self.fuel_low_warning = None
         self.fuel_quantity = None
@@ -630,6 +631,24 @@ class Vehicle:
             default=None,
         )
 
+    def fetch_restrictions(self):
+        """Fetch the speed, curfew and area limits set in the app.
+
+        Served by the same host as the vehicle list. Each list is empty
+        when nothing is set.
+        """
+        resp = self._get(
+            '{}v1/cars/{}/settings/gfc_restrictions'.format(self.session.settings['user_base_url'], self.vin),
+            headers={'Content-Type': 'application/vnd.api+json'}
+        )
+        body = resp.json()
+        if 'errors' in body:
+            raise ValueError(body['errors'])
+        self.restrictions = {
+            key: [item for item in (body.get(key) or []) if isinstance(item, dict)]
+            for key in ('speedRestrictions', 'curfewRestrictions', 'areaRestrictions')
+        }
+
     def fetch_all(self):
         self.fetch_battery_status()
         # The battery is the one the integration cannot do without. The rest
@@ -645,6 +664,13 @@ class Vehicle:
                 _LOGGER.warning("%s failed for #%s, keeping the other data: %s",
                               fetch.__name__, self.vin[-3:],
                               redact_vin(error, self.vin))
+        try:
+            self.fetch_restrictions()
+        except NissanAuthError:
+            raise
+        except Exception as error:
+            _LOGGER.warning("fetch_restrictions failed for #%s, keeping the other data: %s",
+                          self.vin[-3:], redact_vin(error, self.vin))
 
     def refresh_fetch(self, check_interval=10, max_attempts=5):
         """Wake the vehicle and update data repeatedly until new data is fetched or timeout is reached."""

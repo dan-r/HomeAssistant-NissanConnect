@@ -98,6 +98,9 @@
             }
         },
         "sensor": {
+            "speed_limit": {"name": "Limite di velocità"},
+            "curfew": {"name": "Coprifuoco"},
+            "area_restrictions": {"name": "Limiti di area"},
             "battery_level": {
                 "name": "Livello della batteria"
             },
