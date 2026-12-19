@@ -192,7 +192,18 @@ There are also endpoints that change the owner's settings (restrictions, reminde
 - Tyre pressures are in millibar (2520 is 2.52 bar).
 - `remoteEngineStatus` values in the app: 0 unavailable, 3 normal only, 6 wait pre-soak, 9 customer, 12 engine running. A parked car reported 6.
 - The API labels an e-POWER car as petrol (`GASOLINE`) and `ICE`.
-- In the vehicle list each service has only `id`, `activationState` and `features`. The `features` list holds one entry with the same number as the service and the same state: there are no sub-features and no start or expiry dates. The subscription store of the app uses POST calls to a payment backend and was not explored.
+- In the vehicle list each service has only `id`, `activationState` and `features`. The `features` list holds one entry with the same number as the service and the same state: there are no sub-features and no start or expiry dates. The subscription store is described in the next section.
+
+## The subscription store
+
+The app has a service store (products, subscriptions, payment methods). What the app code shows, read statically; none of it was explored on a car:
+
+- It is served by the same BFF host as the rest (`user_base_url`). The catalog is a `POST v1/bsp/store/products-catalog` with `userId`, `vin`, `countryCode` and `serviceType` ("full") in a JSON body. "bsp" looks like a billing service platform: the models carry a `zuoraId`.
+- **These calls use the OneID access token, not the Kamereon token.** The app has a list of eleven "bsp" calls: product catalog, product details, subscribe and cancel in advance, order preview, subscription and its cancellation, payment method page, list, removal and default. For those it takes the access token of the OneID login and puts it in `Authorization` (its own log line says "BSP API call with ONEID"). Every other call uses the Kamereon token, which is what this integration uses.
+- On this client the app also adds `X-ContextId` (a random UUID), the language, `countryCode` and `x-region`. It is not known whether the server needs them.
+- A catalog request made with the Kamereon token was answered with **401**, also after the token was refreshed.
+- The catalog models have, for each product: commercial name, category and family, description, the services it includes (name and description), the rate plans (billing period, initial term, charges) and the terms. For a product the owner has subscribed to there are also `isAlreadySubscribed`, `subscriptionEndDate`, `subscriptionId`, `subscriptionNumber`, `nextChargeDate` and `cancelRequestDate`. That is where an expiry date of the services would be, if you get access to the catalog.
+- Of the eleven calls only the catalog and the product details are reads. The others change subscriptions or payment data. The OneID token gives access to all eleven, so an integration should think twice before keeping it.
 
 ## Testing safely
 
