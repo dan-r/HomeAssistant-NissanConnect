@@ -69,6 +69,15 @@
             "doors_locked": {
                 "name": "Porte chiuse a chiave"
             },
+            "window_fl": {"name": "Finestrino anteriore sinistro"},
+            "window_fr": {"name": "Finestrino anteriore destro"},
+            "window_rl": {"name": "Finestrino posteriore sinistro"},
+            "window_rr": {"name": "Finestrino posteriore destro"},
+            "door_lock_driver": {"name": "Serratura porta guidatore"},
+            "door_lock_passenger": {"name": "Serratura porta passeggero"},
+            "door_lock_rear_left": {"name": "Serratura porta posteriore sinistra"},
+            "door_lock_rear_right": {"name": "Serratura porta posteriore destra"},
+            "door_lock_trunk": {"name": "Serratura bagagliaio"},
             "plugged": {
                 "name": "Collegata"
             }
@@ -116,6 +125,7 @@
             "odometer": {
                 "name": "Conta chilometri"
             },
+            "engine_oil_range": {"name": "Autonomia olio motore"},
             "fuel_range": {
                 "name": "Autonomia (carburante)"
             },

@@ -16,6 +16,10 @@ async def async_setup_entry(hass, config, async_add_entities):
     entities = []
 
     for vehicle in data:
+        if data[vehicle].windows:
+            entities += [WindowEntity(coordinator, data[vehicle], key) for key in data[vehicle].windows]
+        if data[vehicle].door_locks:
+            entities += [DoorLockEntity(coordinator, data[vehicle], key) for key in data[vehicle].door_locks]
         if Feature.BATTERY_STATUS in data[vehicle].features:
             entities += [ChargingStatusEntity(coordinator, data[vehicle]),
                          PluggedStatusEntity(coordinator, data[vehicle])]
@@ -23,6 +27,35 @@ async def async_setup_entry(hass, config, async_add_entities):
             entities += [LockStatusEntity(coordinator, data[vehicle])]
 
     async_add_entities(entities, update_before_add=True)
+
+
+class WindowEntity(KamereonEntity, BinarySensorEntity):
+    _attr_device_class = BinarySensorDeviceClass.WINDOW
+
+    def __init__(self, coordinator, vehicle, key):
+        self._key = key
+        self._attr_translation_key = "window_" + key
+        KamereonEntity.__init__(self, coordinator, vehicle)
+
+    @property
+    def is_on(self):
+        status = (self.vehicle.windows or {}).get(self._key)
+        return None if status is None else status == 'open'
+
+
+class DoorLockEntity(KamereonEntity, BinarySensorEntity):
+    _attr_device_class = BinarySensorDeviceClass.LOCK
+
+    def __init__(self, coordinator, vehicle, key):
+        self._key = key
+        self._attr_translation_key = "door_lock_" + key
+        KamereonEntity.__init__(self, coordinator, vehicle)
+
+    @property
+    def is_on(self):
+        # Like the lock device class, on means unlocked
+        status = (self.vehicle.door_locks or {}).get(self._key)
+        return None if status is None else status == 'unlocked'
 
 
 class ChargingStatusEntity(KamereonEntity, BinarySensorEntity):

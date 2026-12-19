@@ -42,6 +42,8 @@ async def async_setup_entry(hass, config, async_add_entities):
             entities.append(RangeSensor(coordinator, data[vehicle], False, imperial_distance))
         if data[vehicle].fuel_autonomy is not None:
             entities.append(FuelRangeSensor(coordinator, data[vehicle], imperial_distance))
+        if data[vehicle].engine_oil_range is not None:
+            entities.append(EngineOilRangeSensor(coordinator, data[vehicle], imperial_distance))
         if data[vehicle].fuel_quantity is not None and Feature.BATTERY_STATUS not in data[vehicle].features:
             entities.append(FuelQuantitySensor(coordinator, data[vehicle]))
         if data[vehicle].fuel_level is not None:
@@ -207,6 +209,25 @@ class FuelRangeSensor(KamereonEntity, SensorEntity):
     def icon(self):
         """Icon of the sensor."""
         return "mdi:gas-station"
+
+
+class EngineOilRangeSensor(KamereonEntity, SensorEntity):
+    """Distance the vehicle reports before the engine oil is due."""
+    _attr_translation_key = "engine_oil_range"
+    _attr_device_class = SensorDeviceClass.DISTANCE
+    _attr_native_unit_of_measurement = UnitOfLength.KILOMETERS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+    _attr_icon = "mdi:oil"
+
+    def __init__(self, coordinator, vehicle, imperial_distance):
+        if imperial_distance:
+            self._attr_suggested_unit_of_measurement = UnitOfLength.MILES
+        KamereonEntity.__init__(self, coordinator, vehicle)
+
+    @property
+    def native_value(self):
+        return self.vehicle.engine_oil_range
 
 
 class FuelQuantitySensor(KamereonEntity, SensorEntity):
