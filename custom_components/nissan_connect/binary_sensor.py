@@ -22,6 +22,12 @@ async def async_setup_entry(hass, config, async_add_entities):
         if Feature.LOCK_STATUS_CHECK in data[vehicle].features:
             entities += [LockStatusEntity(coordinator, data[vehicle])]
 
+    for vehicle in data:
+        if data[vehicle].warning_lamps is not None:
+            entities.append(WarningLampsEntity(coordinator, data[vehicle]))
+        if data[vehicle].engine_hood is not None:
+            entities.append(EngineHoodEntity(coordinator, data[vehicle]))
+
     async_add_entities(entities, update_before_add=True)
 
 
@@ -50,6 +56,42 @@ class ChargingStatusEntity(KamereonEntity, BinarySensorEntity):
             'last_updated': self.vehicle.battery_status_last_updated,
         })
         return a
+
+
+# The oil pressure switch reads 1 on a car with no lamp lit and the oil pressure
+# warning off, so it looks like a switch state and is not counted as a warning
+NOT_WARNINGS = ('oilPressureSwitch',)
+
+
+class WarningLampsEntity(KamereonEntity, BinarySensorEntity):
+    """On when a warning lamp of the instrument cluster is on."""
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_translation_key = "warning_lamps"
+    _attr_icon = "mdi:car-light-alert"
+
+    def _active(self):
+        return sorted(k for k, v in (self.vehicle.warning_lamps or {}).items() if v and k not in NOT_WARNINGS)
+
+    @property
+    def is_on(self):
+        if self.vehicle.warning_lamps is None:
+            return None
+        return bool(self._active())
+
+    @property
+    def extra_state_attributes(self):
+        return {'active': self._active(), 'lamps': self.vehicle.warning_lamps}
+
+
+class EngineHoodEntity(KamereonEntity, BinarySensorEntity):
+    """On when the engine hood is open."""
+    _attr_device_class = BinarySensorDeviceClass.DOOR
+    _attr_translation_key = "engine_hood"
+
+    @property
+    def is_on(self):
+        hood = self.vehicle.engine_hood
+        return None if hood not in ('open', 'closed') else hood == 'open'
 
 
 class PluggedStatusEntity(KamereonEntity, BinarySensorEntity):

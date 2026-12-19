@@ -66,6 +66,8 @@
         "charging": {
           "name": "Charging"
         },
+        "warning_lamps": {"name": "Warning lamps"},
+        "engine_hood": {"name": "Engine hood"},
         "doors_locked": {
           "name": "Doors Locked"
         },

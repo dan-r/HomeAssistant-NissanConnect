@@ -66,6 +66,8 @@
             "charging": {
                 "name": "In carica"
             },
+            "warning_lamps": {"name": "Spie del cruscotto"},
+            "engine_hood": {"name": "Cofano motore"},
             "doors_locked": {
                 "name": "Porte chiuse a chiave"
             },

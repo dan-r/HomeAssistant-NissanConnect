@@ -552,6 +552,8 @@ class Vehicle:
         self.lock_status = None
         self.lock_status_last_updated = None
         self.eco_score = None
+        self.engine_hood = None
+        self.warning_lamps = None
         self.fuel_autonomy = None
         self.fuel_consumption = None
         self.fuel_economy = None
@@ -635,6 +637,13 @@ class Vehicle:
         # The battery is the one the integration cannot do without. The rest
         # is optional: a car with its privacy mode on answers 403 for the
         # location, and that must not stop the other data from loading.
+        try:
+            self.fetch_warning_lamps()
+        except NissanAuthError:
+            raise
+        except Exception as error:
+            _LOGGER.warning("fetch_warning_lamps failed for #%s, keeping the other data: %s",
+                          self.vin[-3:], redact_vin(error, self.vin))
         for fetch in (self.fetch_cockpit, self.fetch_location,
                       self.fetch_hvac_status, self.fetch_lock_status):
             try:
@@ -732,6 +741,7 @@ class Vehicle:
         self.door_status[Door.REAR_LEFT] = LockStatus(lock_data.get('doorStatusRearLeft', LockStatus.CLOSED))
         self.door_status[Door.REAR_RIGHT] = LockStatus(lock_data.get('doorStatusRearRight', LockStatus.CLOSED))
         self.door_status[Door.HATCH] = LockStatus(lock_data.get('hatchStatus', LockStatus.CLOSED))
+        self.engine_hood = lock_data.get('engineHoodStatus')
         lock_status = lock_data.get('lockStatus')
         self.lock_status = LockStatus(lock_status) if lock_status else None
         self.lock_status_last_updated = datetime.datetime.fromisoformat(lock_data['lastUpdateTime'].replace('Z','+00:00'))
@@ -1312,6 +1322,24 @@ class Vehicle:
         if isinstance(body, dict) and body.get('errors'):
             raise ValueError(body['errors'])
         raise ValueError(body)
+
+    def fetch_warning_lamps(self):
+        """Fetch the warning lamps of the instrument cluster from the health report.
+
+        Served by the same host as the vehicle list. Each lamp is 0 (off) or
+        1 (on).
+        """
+        resp = self._get(
+            '{}v1/cars/{}/health-status'.format(self.session.settings['user_base_url'], self.vin),
+            headers={'Content-Type': 'application/vnd.api+json'},
+            params={'canGen': self.can_generation}
+        )
+        body = resp.json()
+        if 'errors' in body:
+            raise ValueError(body['errors'])
+        lamps = body.get('malfunctionIndicatorLamps')
+        if isinstance(lamps, dict):
+            self.warning_lamps = {k: v for k, v in lamps.items() if isinstance(v, (int, float))}
 
     def fetch_cockpit(self):
         cockpit_data = self._fetch_cockpit_attributes()
