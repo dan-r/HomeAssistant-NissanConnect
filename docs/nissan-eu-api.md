@@ -89,6 +89,14 @@ Read from the app's logic (EU, CCS2 platform cars):
 - climate on an EV: 907
 - remote engine start (RES): 96 or 882 (non-EV), 882 in practice
 - scheduled climate: 896 (CCS2)
+- maintenance screen (CCS2): (885 and 886), or 875 in regions that show the vehicle status
+- vehicle health (CCS2, not XFK): 876 or 886
+- status reminders: 836
+- route planner: 909 (CCS2) or 747 (CCS1.5)
+- weather at the destination: 5001 (only shows weather inside the app)
+- stolen vehicle tracking: 872 or 873 (or the old 9 / 10)
+
+Some features depend on the model code and not on a service: the "door ajar" warning is only enabled for a list of models (P33, PZ1, P13/R13 families), not for the J12. Fuel consumption is shown for every non-EV CCS2 model except a few codes (J12-24 among them).
 
 The app itself refuses `hvac-start` when the 922 or 882 check fails. Tested on the Qashqai (which declares neither): the server also answers 403 to it.
 
@@ -158,6 +166,8 @@ What the app asks for remote charging: on a CCS2 car, 895 (or 299 in one app set
 | BFF | `v1/notifications/users/{userId}/vehicles/{vin}` | the notification history: `notificationKey`, `categoryKey`, `status`, `timestamp`, plus texts. No query parameters (with `realm` and `langCode` it returned nothing) |
 | BFF | `v1/cars/{vin}/energy-unit-cost` | `electricityUnitCost`, `fuelUnitCost` (both `null` unless the owner sets them) |
 | BFF | `v1/pin-status/{vin}` | `status` true or false |
+| route planner | `v1/users/{userId}/cars/{vin}/route-plans/history` | planned routes. Each has `origin`, `destinations` (list), `distance`, `driveTime`, `status`, `estimatedTimeOfDeparture`, `estimatedTimeOfArrival`, notification settings (`notificationTiming`, `notificationOnOffSetting`, `resNotificationTiming`, `resNotificationOnOffSetting`) and the flags `departureFlag`, `arrivalFlag`, `routeRecalculation`, `downloadTrafficInfo`. The origin and destinations hold positions, so never log them |
+| car | `v1/cars/{vin}/trip-history?type=&start=&end=` | `type` 0 day, 1 month, 2 year (3 and 4 answer 400, there are no quarterly summaries). A summary has `tripsNumber`, `distance`, `duration`, `firstTripStart`, `lastTripEnd`, `consumedFuel`, `consumedElectricity`, `savedElectricity`, `co2Saving` and `day`, `month` or `year`. `co2Saving` is not reliable (about 119000 for 700 km on a petrol hybrid). Cost fields (`averageCost`, `fuelCost`) appear only if the owner sets a price in the app. The app computes the consumption from `consumedFuel` and `distance` |
 | route planner | `vehicles/{vin}/timezone` | time zone id and offset. **It also returns the car's position**, so redact it before logging |
 
 Notification keys seen: `status.lock.reminder`, `status.door.reminder`, `status.trunk.reminder`, `status.hazard.reminder`, `privacy.mode.on`, `privacy.mode.off`, `burglar.car.stolen`, `svt.service.readiness`, `svt.service.activation`.
@@ -166,7 +176,7 @@ The 18 warning lamps seen: `absWarning`, `airbagWarning`, `brakeFluidWarning`, `
 
 ### Read, tested, not available
 
-403: `res-state`, `hvac-settings`, `hvac-sessions`, `hvac-history`, `charges`, `charge-history`, `charge-mode`, `charging-settings`, `load-status` (BFF). 404: `alerts`, `ev-settings`, service due date (maintenance host). 501: `notification-settings`. These are the climate, remote engine start and charging endpoints, which a car without the matching services does not get.
+403: `res-state`, `hvac-settings`, `hvac-sessions`, `hvac-history`, `charges`, `charge-history`, `charge-mode`, `charging-settings`, `load-status` (BFF). 404: `alerts`, `ev-settings`, service due date (maintenance host). 501: `notification-settings`. The paths the app declares under `nissan/route-planner/v1/users/{userId}/cars/{uuid}/` on the BFF (`route-plans/history`, `rp-search-history`, `rp-favorite-place`, `rp-favorite-route`, `rp-my-place`) answered 415 without a `Content-Type`; they were not tried again, and the last three hold home, work and favourite places. These are the climate, remote engine start and charging endpoints, which a car without the matching services does not get.
 
 ### Commands (App only unless noted)
 
@@ -182,6 +192,7 @@ There are also endpoints that change the owner's settings (restrictions, reminde
 - Tyre pressures are in millibar (2520 is 2.52 bar).
 - `remoteEngineStatus` values in the app: 0 unavailable, 3 normal only, 6 wait pre-soak, 9 customer, 12 engine running. A parked car reported 6.
 - The API labels an e-POWER car as petrol (`GASOLINE`) and `ICE`.
+- In the vehicle list each service has only `id`, `activationState` and `features`. The `features` list holds one entry with the same number as the service and the same state: there are no sub-features and no start or expiry dates. The subscription store of the app uses POST calls to a payment backend and was not explored.
 
 ## Testing safely
 
