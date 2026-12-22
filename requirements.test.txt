@@ -3,3 +3,5 @@ pytest-asyncio==1.4.0
 pytest-homeassistant-custom-component==0.13.349
 requests-oauthlib==2.0.0
 
+# Not pinned by the plugin: newer versions lack a function its fixtures patch
+habluetooth==6.26.5
