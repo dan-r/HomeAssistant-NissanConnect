@@ -231,3 +231,25 @@ def test_statistic_that_cannot_be_computed_is_unknown_not_zero():
     sensor = _statistic_sensor([MagicMock()], lambda x: 1 / 0)
 
     assert sensor.native_value is None
+
+
+async def test_temperature_service_creates_the_sensors_while_the_car_is_off(
+        mock_hass, mock_config, mock_async_add_entities, ice_vehicle):
+    """The Patrol Y63 reports no temperature while it is off."""
+    ice_vehicle.features = [Feature.TEMPERATURE]
+    mock_hass.data['nissan_connect']['test_account']['vehicles'] = {'patrol': ice_vehicle}
+
+    await async_setup_entry(mock_hass, mock_config, mock_async_add_entities)
+
+    keys = {e._attr_translation_key for e in mock_async_add_entities.call_args[0][0]}
+    assert {'internal_temperature', 'external_temperature'} <= keys
+
+
+async def test_no_temperature_and_no_service_gets_no_temperature_sensors(
+        mock_hass, mock_config, mock_async_add_entities, ice_vehicle):
+    mock_hass.data['nissan_connect']['test_account']['vehicles'] = {'townstar': ice_vehicle}
+
+    await async_setup_entry(mock_hass, mock_config, mock_async_add_entities)
+
+    keys = {e._attr_translation_key for e in mock_async_add_entities.call_args[0][0]}
+    assert not {'internal_temperature', 'external_temperature'} & keys
