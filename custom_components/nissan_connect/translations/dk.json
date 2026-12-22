@@ -104,6 +104,9 @@
         "internal_temperature": {
           "name": "Kabine temperatur"
         },
+        "hvac_updated": {
+          "name": "Temperatur opdateret"
+        },
         "external_temperature": {
           "name": "Ude temperatur"
         },

@@ -104,6 +104,9 @@
         "internal_temperature": {
           "name": "Kupétemperatur"
         },
+        "hvac_updated": {
+          "name": "Temperatur oppdatert"
+        },
         "external_temperature": {
           "name": "Utendørs temperature"
         },

@@ -80,6 +80,7 @@ This integration exposes the following entities. Please note that entities will 
     * Battery Level (EV Only)
     * Charge Time (3kW, 6kW or adaptive, EV Only)
     * Internal Temperature
+    * Temperature Updated
     * External Temperature
     * Range (AC On / AC Off, EV Only)
     * Fuel Range
