@@ -485,10 +485,13 @@ class Vehicle:
         self.user_id = user_id
         self.vin = data['vin'].upper()
         self.features = []
+        declared = set()
+        self._renumbered_catalog = False
 
         # Try to parse every feature, but dont fail if we dont recognise one
         for u in data.get('services', []):
             if u['activationState'] == "ACTIVATED":
+                declared.add(str(u['id']))
                 try:
                     self.features.append(Feature(str(u['id'])))
                 except ValueError:
@@ -508,6 +511,30 @@ class Vehicle:
         self.model_name = data.get('modelName')
         self.model_code = data.get('modelCode')
         self.model_year = data.get('modelYear')
+        # Recent models (Qashqai 2025, Patrol Y63) report a renumbered service
+        # catalog with no names. The numbers below follow the service names
+        # the NissanConnect app itself uses for them: 874 car location, 886
+        # remote status check, 883 horn and lights, 891 driving history. See
+        # issue #89 and PR #111. The temperature endpoint has no ID of its
+        # own, so it follows the remote status check, which the app uses to
+        # show the climate status.
+        if Feature.MY_CAR_FINDER not in self.features:
+            # 878 is remote lock/unlock and 882 remote start via the TCU,
+            # which is how the Patrol Y63 runs its climate (see engine_start).
+            renumbered = {'874': Feature.MY_CAR_FINDER, '886': Feature.LOCK_STATUS_CHECK,
+                          '883': Feature.HORN_AND_LIGHTS, '878': Feature.APP_DOOR_LOCKING,
+                          '882': Feature.CLIMATE_ON_OFF}
+            found = [f for i, f in renumbered.items() if i in declared]
+            if '886' in declared:
+                found.append(Feature.TEMPERATURE)
+                if '891' in declared:
+                    found.append(Feature.DRIVING_JOURNEY_HISTORY)
+            for feature in found:
+                if feature not in self.features:
+                    self.features.append(feature)
+            if found:
+                self._renumbered_catalog = True
+                _LOGGER.debug("Features from renumbered catalog: %s", found)
         self.nickname = data.get('nickname')
         self.phase = data.get('phase')
         self.picture_url = data.get('pictureURL')
@@ -562,6 +589,11 @@ class Vehicle:
         self.total_mileage = None
 
     def _request(self, method, url, headers=None, params=None, data=None, max_retries=3):
+        if self._renumbered_catalog:
+            # Cars on the renumbered catalog ignore requests that do not look
+            # like they come from the current app: hvac-status answers stale
+            # data and commands do nothing.
+            headers = {**(headers or {}), **APP_HEADERS}
         for attempt in range(max_retries):
             try:
                 return self.session.request(
@@ -860,9 +892,39 @@ class Vehicle:
             raise ValueError(body['errors'])
         return body
 
+    def engine_start(self, action: HVACAction, target_temperature: float=21):
+        """Start or stop the engine with its climate (Patrol Y63).
+
+        These cars answer hvac-start with a 403: the app starts the engine,
+        which runs the climate at the given temperature. The srp field is
+        sent empty, as the app does.
+        """
+        attributes = {'action': action.value, 'srp': ''}
+        if action == HVACAction.START:
+            attributes.update({
+                'temperatureSetting': str(float(target_temperature)),
+                'temperatureUnit': 0,
+                'hvacFunctionRequest': 1,
+            })
+        resp = self._post(
+            '{}v1/cars/{}/actions/engine-start'.format(self.session.settings['car_adapter_base_url'], self.vin),
+            data=json.dumps({'data': {'type': 'EngineStart', 'attributes': attributes}}),
+            headers={'Content-Type': 'application/vnd.api+json'}
+        )
+        body = resp.json()
+        _LOGGER.debug("engine-start %s answered: %s", action.value, body)
+        if 'errors' in body:
+            raise ValueError(body['errors'])
+        return body
+
     def set_hvac_status(self, action: HVACAction, target_temperature: int=21, start: datetime.datetime=None, srp: str=None):
         if Feature.CLIMATE_ON_OFF not in self.features:
             return
+
+        if self._renumbered_catalog:
+            if target_temperature < 16 or target_temperature > 26:
+                raise ValueError('Temperature must be between 16 & 26 degrees')
+            return self.engine_start(action, target_temperature)
 
         if target_temperature < 16 or target_temperature > 26:
             raise ValueError('Temperature must be between 16 & 26 degrees')
@@ -898,16 +960,17 @@ class Vehicle:
         assert action in ('lock', 'unlock')
         if group is None:
             group = LockableDoorGroup.DOORS_AND_HATCH
+        if self._renumbered_catalog:
+            # As the app sends it: no srp at all
+            attributes = {'action': action, 'target': group.value}
+        else:
+            attributes = {'lock': action, 'doorType': group.value, 'srp': srp}
         resp = self._post(
-            '{}v1/cars/{}/actions/lock-unlock"'.format(self.session.settings['car_adapter_base_url'], self.vin),
+            '{}v1/cars/{}/actions/lock-unlock'.format(self.session.settings['car_adapter_base_url'], self.vin),
             data=json.dumps({
                 'data': {
                     'type': 'LockUnlock',
-                    'attributes': {
-                        'lock': action,
-                        'doorType': group.value,
-                        'srp': srp
-                    }
+                    'attributes': attributes
                 }
             }),
             headers={'Content-Type': 'application/vnd.api+json'}
@@ -939,11 +1002,21 @@ class Vehicle:
         if 'errors' in body:
             raise ValueError(body['errors'])
         hvac_data = body['data']['attributes']
+        _LOGGER.debug("hvac-status: %s", hvac_data)
         self.external_temperature = hvac_data.get('externalTemperature')
         self.internal_temperature = hvac_data.get('internalTemperature')
         self.next_target_temperature = hvac_data.get('nextTargetTemperature')
         if 'hvacStatus' in hvac_data:
             self.hvac_status = hvac_data['hvacStatus'] == "on"
+        if self._renumbered_catalog:
+            # The Patrol reports 0.0 for both temperatures while it is off,
+            # and runs its climate with the engine (12 running, 6 off).
+            if self.external_temperature == 0.0:
+                self.external_temperature = None
+            if self.internal_temperature == 0.0:
+                self.internal_temperature = None
+            if 'remoteEngineStatus' in hvac_data:
+                self.hvac_status = bool(self.hvac_status) or hvac_data['remoteEngineStatus'] == 12
         if 'nextHvacStartDate' in hvac_data:
             self.next_hvac_start_date = datetime.datetime.fromisoformat(hvac_data['nextHvacStartDate'].replace('Z','+00:00'))
         if 'lastUpdateTime' in hvac_data:

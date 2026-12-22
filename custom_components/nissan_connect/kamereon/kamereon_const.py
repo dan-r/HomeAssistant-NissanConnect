@@ -20,6 +20,13 @@ SETTINGS_MAP = {
     }
 }
 
+# Sent by the MyNISSAN Android app 3.16.2. Cars on the renumbered service
+# catalog need them, see Vehicle._request.
+APP_HEADERS = {
+    'App-Version': '3.16.2(1804)',
+    'User-Agent': 'MyNISSAN/3.16.2 (eu.gom.services; build:1804; Android SDK 35) 4.12.0',
+}
+
 
 USERS = 'users'
 VEHICLES = 'vehicles'
