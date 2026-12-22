@@ -100,3 +100,81 @@ def test_no_service_gives_no_feature(requests_mock):
 
 def test_unknown_numbers_do_not_fail(requests_mock):
     assert _features(requests_mock, _active(4242, 9999)) == []
+
+
+CAR_ADAPTER = "https://alliance-platform-caradapter-prod.apps.eu2.kamereon.io/car-adapter/"
+PATROL_Y63 = [835, 851, 866, 871, 874, 875, 876, 878, 879, 880, 882, 883, 884, 885,
+              886, 888, 891, 893, 894, 909, 915, 916, 922]
+
+
+def _vehicle(requests_mock, ids):
+    requests_mock.get(
+        "https://alliance-platform-usersadapter-prod.apps.eu2.kamereon.io/"
+        "user-adapter/v1/users/current",
+        json={"userId": "test-user"})
+    requests_mock.get(f"{BFF_BASE_URL}v5/users/test-user/cars", json={"data": [{
+        "vin": "test-vin", "modelName": "PATROL",
+        "services": [{"id": i, "activationState": "ACTIVATED"} for i in ids]}]})
+    session = NCISession(region="EU")
+    session._install_kamereon_token({
+        "access_token": "kamereon-access-token",
+        "token_type": "Bearer", "expires_in": 1800})
+    return session.fetch_vehicles()[0]
+
+
+def test_the_declared_list_of_a_patrol_y63_enables_climate_and_locking(requests_mock):
+    """The 23 services a Patrol Y63 2024 (GCC) declares."""
+    features = _vehicle(requests_mock, PATROL_Y63).features
+
+    assert Feature.CLIMATE_ON_OFF in features
+    assert Feature.APP_DOOR_LOCKING in features
+    assert Feature.MY_CAR_FINDER in features
+    assert Feature.HORN_AND_LIGHTS in features
+
+
+def test_climate_starts_the_engine_with_the_app_headers(requests_mock):
+    from custom_components.nissan_connect.kamereon import HVACAction
+    vehicle = _vehicle(requests_mock, PATROL_Y63)
+    action = requests_mock.post(
+        f"{CAR_ADAPTER}v1/cars/test-vin/actions/engine-start", json={"data": {}})
+
+    vehicle.set_hvac_status(HVACAction.START, 22)
+    vehicle.set_hvac_status(HVACAction.STOP)
+
+    start, stop = action.request_history
+    assert start.json() == {"data": {"type": "EngineStart", "attributes": {
+        "action": "start", "srp": "", "temperatureSetting": "22.0",
+        "temperatureUnit": 0, "hvacFunctionRequest": 1}}}
+    assert stop.json() == {"data": {"type": "EngineStart", "attributes": {
+        "action": "stop", "srp": ""}}}
+    assert start.headers["App-Version"] == "3.16.2(1804)"
+    assert start.headers["Content-Type"] == "application/vnd.api+json"
+
+
+def test_lock_unlock_sends_the_app_body_without_srp(requests_mock):
+    vehicle = _vehicle(requests_mock, PATROL_Y63)
+    action = requests_mock.post(
+        f"{CAR_ADAPTER}v1/cars/test-vin/actions/lock-unlock", json={"data": {}})
+
+    vehicle.lock_unlock(None, "unlock")
+
+    assert action.last_request.json() == {"data": {"type": "LockUnlock", "attributes": {
+        "action": "unlock", "target": "doors_hatch"}}}
+
+
+def test_a_running_engine_is_climate_on_and_zero_degrees_is_unknown(requests_mock):
+    vehicle = _vehicle(requests_mock, PATROL_Y63)
+    requests_mock.get(f"{CAR_ADAPTER}v1/cars/test-vin/hvac-status", json={"data": {"attributes": {
+        "hvacStatus": "off", "remoteEngineStatus": 12,
+        "externalTemperature": 0.0, "internalTemperature": 31.5}}})
+
+    vehicle.fetch_hvac_status()
+
+    assert vehicle.hvac_status is True
+    assert vehicle.external_temperature is None
+    assert vehicle.internal_temperature == 31.5
+
+
+def test_older_cars_keep_the_old_requests(requests_mock):
+    vehicle = _vehicle(requests_mock, [])
+    assert vehicle._renumbered_catalog is False

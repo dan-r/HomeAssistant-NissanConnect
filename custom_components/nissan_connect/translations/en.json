@@ -85,6 +85,12 @@
         },
         "charge_start": {
           "name": "Start Charge"
+        },
+        "lock": {
+          "name": "Lock"
+        },
+        "unlock": {
+          "name": "Unlock"
         }
       },
       "climate": {
