@@ -104,6 +104,9 @@
             "internal_temperature": {
                 "name": "Temperatura interna"
             },
+            "hvac_updated": {
+                "name": "Temperatura aggiornata"
+            },
             "external_temperature": {
                 "name": "Temperatura esterna"
             },
