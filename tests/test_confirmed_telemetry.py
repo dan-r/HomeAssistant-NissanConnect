@@ -1,26 +1,35 @@
 """Optional vehicle telemetry from existing Nissan responses."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, timedelta
 import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
-from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfTime, UnitOfVolume
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.entity_platform import EntityPlatform
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.nissan_connect.kamereon import Feature
+from custom_components.nissan_connect.coordinator import StatisticsCoordinator
+from custom_components.nissan_connect.kamereon import Feature, Period
 from custom_components.nissan_connect.kamereon.kamereon import USERS, Vehicle, _registry
 from custom_components.nissan_connect.diagnostics import TO_REDACT, _vehicle_diagnostics
 from custom_components.nissan_connect.sensor import async_setup_entry
 from custom_components.nissan_connect import sensor as sensor_module
+
+
+EXPECTED_KEYS = {
+    "api_battery_level", "api_gps_direction", "service_due_mileage",
+    "vehicle_information", "ivc_software_version", "ivi_supplier_software_version",
+    "daily_consumed_fuel", "monthly_consumed_fuel",
+    "daily_driving_duration", "monthly_driving_duration",
+}
 
 
 @pytest.fixture
@@ -81,30 +90,30 @@ def qashqai(monkeypatch):
     return vehicle
 
 
-async def entities_for(vehicle, daily=None, monthly=None):
-    today = datetime.now(timezone.utc).date()
-    daily = daily or SimpleNamespace(
-        start=today, end=today, consumed_fuel=1.25, total_duration=64
+def account_for(vehicle):
+    daily = SimpleNamespace(
+        start=date(2024, 2, 15), end=date(2024, 2, 15), consumed_fuel=1.25, total_duration=64
     )
-    monthly = monthly or SimpleNamespace(
-        start=today.replace(day=1), end=today, consumed_fuel=50.5, total_duration=1400
+    monthly = SimpleNamespace(
+        start=date(2024, 2, 1), end=date(2024, 2, 29), consumed_fuel=50.5, total_duration=1400
     )
-    stats = MagicMock(
-        data={vehicle.vin: {"daily": [daily], "monthly": [monthly]}},
-        last_update_success=True,
-    )
-    fetch = MagicMock(last_update_success=True)
-    hass = SimpleNamespace(
-        data={
-            "nissan_connect": {
-                "test": {
-                    "vehicles": {vehicle.vin: vehicle},
-                    "coordinator_fetch": fetch,
-                    "coordinator_statistics": stats,
-                }
-            }
-        }
-    )
+    return {
+        "vehicles": {vehicle.vin: vehicle},
+        "coordinator_fetch": SimpleNamespace(
+            last_update_success=True, failed_vins=set(), async_add_listener=Mock(return_value=Mock())
+        ),
+        "coordinator_statistics": SimpleNamespace(
+            last_update_success=True, failed_vins=set(), async_add_listener=Mock(return_value=Mock()),
+            data={vehicle.vin: {"daily": [daily], "monthly": [monthly]}},
+        ),
+    }
+
+
+async def entities_for(vehicle, stats=None):
+    account = account_for(vehicle)
+    if stats is not None:
+        account["coordinator_statistics"] = stats
+    hass = SimpleNamespace(data={"nissan_connect": {"test": account}})
     result = []
     await async_setup_entry(
         hass,
@@ -116,19 +125,7 @@ async def entities_for(vehicle, daily=None, monthly=None):
 
 async def test_qashqai_exposes_confirmed_fields(qashqai):
     entities = await entities_for(qashqai)
-    expected = {
-        "api_battery_level",
-        "api_gps_direction",
-        "service_due_mileage",
-        "vehicle_information",
-        "ivc_software_version",
-        "ivi_supplier_software_version",
-        "daily_consumed_fuel",
-        "monthly_consumed_fuel",
-        "daily_driving_duration",
-        "monthly_driving_duration",
-    }
-    assert expected <= entities.keys()
+    assert EXPECTED_KEYS <= entities.keys()
     assert entities["api_battery_level"].native_value == 57
     assert entities["api_battery_level"].native_unit_of_measurement == PERCENTAGE
     assert entities["api_battery_level"].icon == "mdi:battery"
@@ -173,6 +170,7 @@ async def test_qashqai_exposes_confirmed_fields(qashqai):
         entities[key]._handle_coordinator_update()
         assert entities[key].native_value == value
         assert entities[key].native_unit_of_measurement == unit
+        assert entities[key].state_class == SensorStateClass.TOTAL_INCREASING
 
 
 async def test_optional_values_zero_and_no_duplicate_battery(qashqai):
@@ -196,9 +194,16 @@ async def test_optional_values_zero_and_no_duplicate_battery(qashqai):
     entities = await entities_for(qashqai)
     assert "battery_level" in entities
     assert "api_battery_level" not in entities
+    assert "daily_consumed_fuel" not in entities
+    assert "monthly_consumed_fuel" not in entities
+    assert "daily_driving_duration" in entities
     qashqai.features.remove(Feature.BATTERY_STATUS)
     qashqai.battery_level = qashqai.gps_direction = qashqai.due_mileage = None
+    qashqai._ivc_software_version = "  "
+    qashqai._ivi_supplier_software_version = None
     entities = await entities_for(qashqai)
+    assert "ivc_software_version" not in entities
+    assert "ivi_supplier_software_version" not in entities
     assert (
         not {"api_battery_level", "api_gps_direction", "service_due_mileage"}
         & entities.keys()
@@ -214,7 +219,8 @@ async def test_new_entity_identities_and_sensor_classes(qashqai):
     assert entities["service_due_mileage"].device_class == SensorDeviceClass.DISTANCE
     assert entities["daily_driving_duration"].device_class == SensorDeviceClass.DURATION
     qashqai.session.unique_id = None
-    assert entities["api_battery_level"].unique_id == "TEST-VIN_api_battery_level"
+    for key in EXPECTED_KEYS:
+        assert entities[key].unique_id == f"TEST-VIN_{key}"
 
 
 def test_location_and_cockpit_missing_values_are_not_invented(qashqai):
@@ -237,34 +243,74 @@ def test_location_and_cockpit_missing_values_are_not_invented(qashqai):
     assert qashqai.location == (0, 0)
 
 
-async def test_current_trip_totals_distinguish_empty_missing_and_stale(qashqai):
+async def test_optional_fetch_failures_clear_only_affected_readings(qashqai):
     entities = await entities_for(qashqai)
-    entity = entities["daily_consumed_fuel"]
-    entity.async_write_ha_state = Mock()
-    summaries = entity.coordinator.data[qashqai.vin]
-    entity._handle_coordinator_update()
-    assert entity.native_value == 1.25
-    summaries["daily"] = []
-    entity._handle_coordinator_update()
-    assert entity.native_value == 0
-    summaries.pop("daily")
-    entity._handle_coordinator_update()
-    assert entity.native_value is None
-    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
-    summaries["daily"] = [
-        SimpleNamespace(start=yesterday, end=yesterday, consumed_fuel=4)
-    ]
-    entity._handle_coordinator_update()
-    assert entity.native_value is None
-    today = datetime.now(timezone.utc).date()
-    summaries["daily"] = [
-        SimpleNamespace(start=today, end="malformed", consumed_fuel=4)
-    ]
-    entity._handle_coordinator_update()
-    assert entity.native_value is None
-    summaries["daily"] = [SimpleNamespace(start=today, end=today, consumed_fuel=None)]
-    entity._handle_coordinator_update()
-    assert entity.native_value is None
+    gps, service = entities["api_gps_direction"], entities["service_due_mileage"]
+    qashqai.fetch_battery_status = Mock()
+    qashqai.fetch_hvac_status = Mock()
+    qashqai.fetch_lock_status = Mock()
+    qashqai._get.side_effect = ValueError("location refused")
+    qashqai.fetch_all()
+    assert not gps.available and service.available
+    qashqai._get.side_effect = None
+    qashqai._fetch_cockpit_attributes.side_effect = ValueError("cockpit refused")
+    qashqai.fetch_all()
+    assert gps.available and not service.available
+    qashqai._fetch_cockpit_attributes.side_effect = None
+    qashqai.fetch_all()
+    assert gps.available and service.available
+    gps.coordinator.failed_vins.add(qashqai.vin)
+    assert not gps.available and not service.available
+
+
+@pytest.mark.parametrize("period", ["daily", "monthly"])
+async def test_current_trip_totals(hass, freezer, qashqai, period):
+    freezer.move_to("2024-02-15 12:00:00+00:00")
+    account = account_for(qashqai)
+    hass.data["nissan_connect"] = {"test": account}
+    stats = StatisticsCoordinator(hass, {"email": "test"})
+    summaries = account["coordinator_statistics"].data[qashqai.vin]
+    current = summaries[period][0]
+    qashqai.fetch_trip_histories = Mock(
+        side_effect=lambda p: summaries["daily" if p == Period.DAILY else "monthly"]
+    )
+    entities = await entities_for(qashqai, stats)
+    fuel = entities[f"{period}_consumed_fuel"]
+    fuel.async_write_ha_state = Mock()
+
+    async def refresh(items):
+        summaries[period] = items
+        await stats.async_refresh()
+        fuel._handle_coordinator_update()
+        return fuel.native_value
+
+    stale = SimpleNamespace(start=date(2024, 2, 1), end=date(2024, 2, 15), consumed_fuel=4)
+    assert await refresh([stale, current]) == current.consumed_fuel
+    assert fuel.extra_state_attributes == {
+        "api_key": "consumedFuel", "period_start": current.start.isoformat(),
+        "period_end": current.end.isoformat(),
+    }
+    assert await refresh([stale]) is None
+    assert not fuel.available
+    assert fuel.extra_state_attributes == {"api_key": "consumedFuel"}
+    assert await refresh([]) == 0
+    assert fuel.available
+    assert fuel.extra_state_attributes == {"api_key": "consumedFuel"}
+    del current.consumed_fuel
+    assert await refresh([current]) is None
+    for invalid in (None, -1, True, float("nan"), float("inf"), "2"):
+        current.consumed_fuel = invalid
+        assert await refresh([current]) is None
+        assert not fuel.available
+    current.consumed_fuel = 0
+    assert await refresh([current]) == 0
+    assert fuel.available
+    duration = entities[f"{period}_driving_duration"]
+    duration.async_write_ha_state = Mock()
+    current.total_duration = -1
+    duration._handle_coordinator_update()
+    assert duration.native_value is None
+    assert duration.extra_state_attributes == {"api_key": "duration"}
 
 
 def test_diagnostics_do_not_export_new_private_metadata(qashqai):
@@ -279,28 +325,7 @@ def test_diagnostics_do_not_export_new_private_metadata(qashqai):
 async def test_new_entities_register_with_english_ids(hass, qashqai, language):
     """Use Home Assistant's real entity registry and translation handling."""
     hass.config.language = language
-    today = datetime.now(timezone.utc).date()
-    daily = SimpleNamespace(
-        start=today, end=today, consumed_fuel=1.25, total_duration=64
-    )
-    monthly = SimpleNamespace(
-        start=today.replace(day=1), end=today, consumed_fuel=50.5, total_duration=1400
-    )
-    fetch = SimpleNamespace(
-        last_update_success=True, async_add_listener=Mock(return_value=lambda: None)
-    )
-    stats = SimpleNamespace(
-        last_update_success=True,
-        async_add_listener=Mock(return_value=lambda: None),
-        data={qashqai.vin: {"daily": [daily], "monthly": [monthly]}},
-    )
-    hass.data["nissan_connect"] = {
-        "test": {
-            "vehicles": {qashqai.vin: qashqai},
-            "coordinator_fetch": fetch,
-            "coordinator_statistics": stats,
-        }
-    }
+    hass.data["nissan_connect"] = {"test": account_for(qashqai)}
     entry = MockConfigEntry(
         domain="nissan_connect",
         title="Synthetic Nissan",
@@ -339,18 +364,7 @@ async def test_new_entities_register_with_english_ids(hass, qashqai, language):
         names = json.loads((translations / f"{language}.json").read_text())["entity"][
             "sensor"
         ]
-        for key in (
-            "api_battery_level",
-            "api_gps_direction",
-            "service_due_mileage",
-            "vehicle_information",
-            "ivc_software_version",
-            "ivi_supplier_software_version",
-            "daily_consumed_fuel",
-            "monthly_consumed_fuel",
-            "daily_driving_duration",
-            "monthly_driving_duration",
-        ):
+        for key in EXPECTED_KEYS:
             entity = entities[key]
             record = registry.async_get(entity.entity_id)
             assert entity.entity_id.endswith("_" + key)

@@ -52,7 +52,8 @@ async def test_plugged_status_entity(vehicle, coordinator):
 
 async def test_lock_status_entity(vehicle, coordinator):
     entity = LockStatusEntity(coordinator, vehicle)
-    assert entity.is_on is False
+    assert entity.is_on is None
+    assert entity.icon == 'mdi:car-door'
 
     vehicle.lock_status = LockStatus.LOCKED
     assert entity.is_on is False

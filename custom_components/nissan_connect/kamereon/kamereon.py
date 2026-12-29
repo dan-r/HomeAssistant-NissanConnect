@@ -8,6 +8,7 @@ import hashlib
 from html.parser import HTMLParser
 import json
 import logging
+import re
 import secrets
 import threading
 from typing import List
@@ -44,6 +45,15 @@ _registry = {
 
 NotificationType = collections.namedtuple('NotificationType', ['key', 'title', 'message', 'category'])
 NotificationCategory = collections.namedtuple('Category', ['key', 'title'])
+
+
+def redact_vin(text, vin):
+    """Shorten every occurrence of vin in text to its last three characters.
+
+    Request errors carry the URL, and every car URL contains the full VIN.
+    Logs get pasted into public issues, so only the tail may appear in them.
+    """
+    return re.sub(re.escape(vin), '***' + vin[-3:], str(text), flags=re.IGNORECASE)
 
 
 class _LoginFormParser(HTMLParser):
@@ -419,6 +429,11 @@ class KamereonSession:
             raise RuntimeError('No access token set, you need to log in first.')
         return self._oauth
 
+    def drop_idle_connections(self):
+        """Close the pooled connections, so the next request opens a new one."""
+        if self._oauth is not None:
+            self._oauth.close()
+
     @property
     def user_id(self):
         if not self._user_id:
@@ -573,7 +588,8 @@ class Vehicle:
                 # Only transport errors are worth another go. Anything else -
                 # bad credentials, a 401 that survived a fresh login - would
                 # fail the same way again, and each retry costs a full login.
-                _LOGGER.debug(f"Request failed on attempt {attempt + 1} of {max_retries}: {e}")
+                _LOGGER.debug("Request failed on attempt %d of %d: %s",
+                              attempt + 1, max_retries, redact_vin(e, self.vin))
                 if attempt == max_retries - 1:  # Exhausted retries
                     raise
                 time.sleep(2 ** attempt)  # Exponential backoff on retry
@@ -586,11 +602,34 @@ class Vehicle:
     def _post(self, url, data=None, headers=None):
         # POSTs act on the car (horn, climate, charging, wake-ups). A timeout
         # does not mean the command was not delivered, so never resend it.
+        # With a single attempt it must not go out on a pooled connection:
+        # the gateway resets the ones that sat idle since the last fetch, and
+        # the command would fail without having been sent.
+        self.session.drop_idle_connections()
         return self._request('POST', url, headers=headers, data=data, max_retries=1)
 
     def refresh(self):
-        self.refresh_location()
+        # As in fetch_all, a refused location (privacy mode, or a car without
+        # that service) must not stop the rest of the refresh.
+        try:
+            self.refresh_location()
+        except NissanAuthError:
+            raise
+        except Exception as error:
+            _LOGGER.warning("refresh_location failed for #%s: %s", self.vin[-3:],
+                            redact_vin(error, self.vin))
         self.refresh_battery_status()
+        # Also ask the car to report its climate state. Without
+        # this, a climate session that ends on its own is never picked up and
+        # hvac_status stays "on" (which also keeps polling at once a minute).
+        if Feature.CLIMATE_ON_OFF in self.features:
+            try:
+                self.refresh_hvac_status()
+            except NissanAuthError:
+                raise
+            except Exception as error:
+                _LOGGER.debug("refresh_hvac_status failed for #%s: %s", self.vin[-3:],
+                              redact_vin(error, self.vin))
 
     @property
     def last_updated(self):
@@ -622,7 +661,8 @@ class Vehicle:
                 raise
             except Exception as error:
                 _LOGGER.warning("%s failed for #%s, keeping the other data: %s",
-                              fetch.__name__, self.vin[-3:], error)
+                              fetch.__name__, self.vin[-3:],
+                              redact_vin(error, self.vin))
 
     def refresh_fetch(self, check_interval=10, max_attempts=5):
         """Wake the vehicle and update data repeatedly until new data is fetched or timeout is reached."""
@@ -667,6 +707,7 @@ class Vehicle:
         return body
 
     def fetch_location(self):
+        self.gps_direction = None
         if Feature.MY_CAR_FINDER not in self.features:
             return
         
@@ -678,9 +719,9 @@ class Vehicle:
         if 'errors' in body:
             raise ValueError(body['errors'])
         location_data = body['data']['attributes']
-        self.gps_direction = location_data.get('gpsDirection')
         self.location = (location_data['gpsLatitude'], location_data['gpsLongitude'])
         self.location_last_updated = datetime.datetime.fromisoformat(location_data['lastUpdateTime'].replace('Z','+00:00'))
+        self.gps_direction = location_data.get('gpsDirection')
 
     def refresh_lock_status(self):
         resp = self._post(
@@ -711,7 +752,8 @@ class Vehicle:
         self.door_status[Door.REAR_LEFT] = LockStatus(lock_data.get('doorStatusRearLeft', LockStatus.CLOSED))
         self.door_status[Door.REAR_RIGHT] = LockStatus(lock_data.get('doorStatusRearRight', LockStatus.CLOSED))
         self.door_status[Door.HATCH] = LockStatus(lock_data.get('hatchStatus', LockStatus.CLOSED))
-        self.lock_status = LockStatus(lock_data.get('lockStatus', LockStatus.LOCKED))
+        lock_status = lock_data.get('lockStatus')
+        self.lock_status = LockStatus(lock_status) if lock_status else None
         self.lock_status_last_updated = datetime.datetime.fromisoformat(lock_data['lastUpdateTime'].replace('Z','+00:00'))
 
     def refresh_hvac_status(self):
@@ -1142,10 +1184,15 @@ class Vehicle:
                 'end': end.isoformat()
             }
         )
+        if not 200 <= resp.status_code < 300:
+            raise ValueError(f"Trip history request failed with HTTP {resp.status_code}")
         body = resp.json()
         if 'errors' in body:
             raise ValueError(body['errors'])
-        return [TripSummary(s, self.vin) for s in body['data']['attributes']['summaries']]
+        summaries = body['data']['attributes']['summaries']
+        if not isinstance(summaries, list):
+            raise ValueError("Trip summaries must be a list")
+        return [TripSummary(s, self.vin) for s in summaries]
 
     def fetch_notifications(
             self,
@@ -1287,6 +1334,7 @@ class Vehicle:
         raise ValueError(body)
 
     def fetch_cockpit(self):
+        self.due_mileage = None
         cockpit_data = self._fetch_cockpit_attributes()
         self.eco_score = cockpit_data.get('ecoScore')
         self.fuel_autonomy = cockpit_data.get('fuelAutonomy')
