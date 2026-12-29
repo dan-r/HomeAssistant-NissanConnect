@@ -6,6 +6,7 @@ from homeassistant.components.sensor import (
     SensorEntity,
 )
 from homeassistant.core import callback
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfTemperature, UnitOfTime, UnitOfVolume
 from homeassistant.components.sensor import SensorStateClass
 from .base import KamereonEntity
@@ -50,6 +51,20 @@ async def async_setup_entry(hass, config, async_add_entities):
             entities.append(InternalTemperatureSensor(coordinator, data[vehicle]))
         if data[vehicle].external_temperature is not None:
             entities.append(ExternalTemperatureSensor(coordinator, data[vehicle]))
+        for key, attribute, api_key, icon, device_class, unit in (
+            ('api_battery_level', 'battery_level', 'batteryLevel', 'mdi:battery', SensorDeviceClass.BATTERY, PERCENTAGE),
+            ('api_gps_direction', 'gps_direction', 'gpsDirection', 'mdi:compass-outline', None, None),
+            ('service_due_mileage', 'due_mileage', 'dueMileage', 'mdi:car-wrench', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS),
+            ('ivc_software_version', '_ivc_software_version', 'ivc.swVersion', 'mdi:chip', None, None),
+            ('ivi_supplier_software_version', '_ivi_supplier_software_version', 'ivi.supplierSwVersion', 'mdi:chip', None, None),
+            ('vehicle_information', 'model_name', 'vehicleInformation', 'mdi:car-info', None, None),
+        ):
+            if attribute == 'battery_level' and Feature.BATTERY_STATUS in data[vehicle].features:
+                continue
+            sensor = VehicleTelemetrySensor(coordinator, data[vehicle], key, attribute, api_key,
+                                            icon, device_class, unit, imperial_distance)
+            if sensor.native_value is not None:
+                entities.append(sensor)
         if Feature.DRIVING_JOURNEY_HISTORY in data[vehicle].features:
             entities += [
                 StatisticSensor(coordinator_stats, data[vehicle], 'daily', lambda x: x.total_distance, 'daily_distance', 'mdi:map-marker-distance', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 0, imperial_distance),
@@ -62,10 +77,81 @@ async def async_setup_entry(hass, config, async_add_entities):
                     StatisticSensor(coordinator_stats, data[vehicle], 'daily', lambda x: x.total_distance / x.consumed_electricity, 'daily_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance, state_class=SensorStateClass.MEASUREMENT),
                     StatisticSensor(coordinator_stats, data[vehicle], 'monthly', lambda x: x.total_distance / x.consumed_electricity, 'monthly_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance, state_class=SensorStateClass.MEASUREMENT),
                 ]
+            for period in ('daily', 'monthly'):
+                entities.append(TripTelemetrySensor(coordinator_stats, data[vehicle], period,
+                    lambda summary: _trip_total(summary, 'total_duration'), f'{period}_driving_duration', 'mdi:timer-outline',
+                    SensorDeviceClass.DURATION, UnitOfTime.MINUTES, 0, api_key='duration'))
+                if Feature.BATTERY_STATUS not in data[vehicle].features:
+                    entities.append(TripTelemetrySensor(coordinator_stats, data[vehicle], period,
+                        lambda summary: _trip_total(summary, 'consumed_fuel'), f'{period}_consumed_fuel', 'mdi:gas-station',
+                        SensorDeviceClass.VOLUME, UnitOfVolume.LITERS, 2, api_key='consumedFuel'))
 
         entities.append(OdometerSensor(coordinator, data[vehicle], imperial_distance))
 
     async_add_entities(entities, update_before_add=True)
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _trip_total(summary, attribute):
+    value = getattr(summary, attribute, None)
+    return value if _is_number(value) and value >= 0 else None
+
+
+class TelemetryMixin:
+    """Keep new entity IDs independent of translations and vehicle nicknames."""
+
+    @property
+    def suggested_object_id(self):
+        return self._attr_translation_key
+
+    @property
+    def unique_id(self):
+        if self.vehicle.session.unique_id:
+            return super().unique_id
+        return f'{self.vehicle.vin}_{self._attr_translation_key}'
+
+    @property
+    def available(self):
+        return super().available and self.native_value is not None
+
+
+class VehicleTelemetrySensor(TelemetryMixin, KamereonEntity, SensorEntity):
+    """Expose an optional value from an existing vehicle response."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, vehicle, key, attribute, api_key, icon, device_class, unit, imperial_distance):
+        super().__init__(coordinator, vehicle)
+        self._attr_translation_key = key
+        self._attribute = attribute
+        self._attr_icon = icon
+        self._attr_device_class = device_class
+        self._attr_native_unit_of_measurement = unit
+        if unit == UnitOfLength.KILOMETERS and imperial_distance:
+            self._attr_suggested_unit_of_measurement = UnitOfLength.MILES
+        self._attr_extra_state_attributes = {'api_key': api_key}
+        if attribute == 'model_name':
+            self._attr_extra_state_attributes.update(vehicle._vehicle_information)
+        elif attribute == 'gps_direction':
+            self._attr_extra_state_attributes['interpretation'] = 'Raw API value; unit is unverified.'
+
+    @property
+    def icon(self):
+        return self._attr_icon
+
+    @property
+    def native_value(self):
+        value = getattr(self.vehicle, self._attribute, None)
+        if self._attribute == 'model_name':
+            return value if isinstance(value, str) and value else None
+        if self._attribute in ('_ivc_software_version', '_ivi_supplier_software_version'):
+            return (value.strip() or None) if isinstance(value, str) else None
+        if not _is_number(value):
+            return None
+        return round(value) if self._attribute == 'battery_level' else value
 
 
 class BatteryLevelSensor(KamereonEntity, SensorEntity):
@@ -341,6 +427,22 @@ class StatisticSensor(KamereonEntity, SensorEntity):
     def icon(self):
         """Icon of the sensor."""
         return self._icon
+
+
+class TripTelemetrySensor(TelemetryMixin, StatisticSensor):
+    """Use the same current period and reset rules as distance and trip counts."""
+
+    def __init__(self, *args, api_key):
+        super().__init__(*args, state_class=SensorStateClass.TOTAL_INCREASING)
+        self._attributes = {'api_key': api_key}
+
+    @property
+    def extra_state_attributes(self):
+        summaries = (self.coordinator.data or {}).get(self.vehicle.vin, {}).get(self._key)
+        if not summaries or self.native_value is None:
+            return self._attributes
+        summary = summaries[0]
+        return {**self._attributes, 'period_start': summary.start.isoformat(), 'period_end': summary.end.isoformat()}
 
 
 class ChargeTimeRequiredSensor(KamereonEntity, SensorEntity):
