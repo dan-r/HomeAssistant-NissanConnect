@@ -93,6 +93,46 @@ def test_odometer_sensor(mock_hass):
     sensor._handle_coordinator_update()
     assert sensor.native_value == 5000
 
+async def test_odometer_publishes_availability_without_mileage_increase(mock_hass):
+    account = mock_hass.data['nissan_connect']['test_account']
+    vehicle = account['vehicles']['test_vehicle']
+    vehicle.vin = 'test_vehicle'
+    coordinator = account['coordinator_fetch']
+    sensor = OdometerSensor(coordinator, vehicle, False)
+    publications = []
+    sensor.async_write_ha_state = MagicMock(
+        side_effect=lambda: publications.append((sensor.native_value, sensor.available))
+    )
+    await sensor.async_added_to_hass()
+    notify = coordinator.async_add_listener.call_args.args[0]
+
+    for mileage, failed_vins, success in (
+        (5000, set(), True),
+        (5000, {vehicle.vin}, True),
+        (5000, set(), True),
+        (4999, set(), True),
+        (None, set(), True),
+        (5001, set(), True),
+        (5001, {'other_vehicle'}, True),
+        (5001, set(), False),
+    ):
+        vehicle.total_mileage = mileage
+        coordinator.failed_vins = failed_vins
+        coordinator.last_update_success = success
+        notify()
+
+    assert publications == [
+        (5000, True),
+        (5000, False),
+        (5000, True),
+        (5000, True),
+        (5000, True),
+        (5001, True),
+        (5001, True),
+        (5001, False),
+    ]
+
+
 def test_charge_time_required_sensor(mock_hass):
     vehicle = mock_hass.data['nissan_connect']['test_account']['vehicles']['test_vehicle']
     coordinator = mock_hass.data['nissan_connect']['test_account']['coordinator_fetch']
