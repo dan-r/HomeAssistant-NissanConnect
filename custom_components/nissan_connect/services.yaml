@@ -1,0 +1,15 @@
+get_trips:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: nissan_connect
+    start:
+      required: true
+      selector:
+        date:
+    end:
+      required: true
+      selector:
+        date:

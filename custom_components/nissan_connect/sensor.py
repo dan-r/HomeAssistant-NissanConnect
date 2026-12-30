@@ -286,6 +286,8 @@ class OdometerSensor(KamereonEntity, SensorEntity):
 
 
 class StatisticSensor(KamereonEntity, SensorEntity):
+    _unrecorded_attributes = frozenset({"recent_trips"})
+
     def __init__(self, coordinator, vehicle, key, func, translation_key, icon, device_class, unit, precision, imperial_distance=False, state_class=SensorStateClass.TOTAL_INCREASING):
         self._attr_device_class = device_class
         self._attr_native_unit_of_measurement = unit
@@ -299,7 +301,6 @@ class StatisticSensor(KamereonEntity, SensorEntity):
         self._key = key
         self._lambda = func
         self._state = None
-        self._attributes = {}
         KamereonEntity.__init__(self, coordinator, vehicle)
 
     @property
@@ -310,7 +311,10 @@ class StatisticSensor(KamereonEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         """Attributes of the sensor."""
-        return self._attributes
+        data = (self.coordinator.data or {}).get(self.vehicle.vin, {})
+        if self._attr_translation_key == "daily_trips" and "recent_trips" in data:
+            return {"recent_trips": data["recent_trips"]}
+        return {}
 
     @callback
     def _handle_coordinator_update(self) -> None:

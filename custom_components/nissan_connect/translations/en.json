@@ -44,6 +44,7 @@
             "password": "Password",
             "interval": "Polling interval (minutes)",
             "interval_charging": "Polling interval while charging (minutes)",
+            "save_trips": "Save trips locally and show the latest five on the daily trips sensor",
             "interval_statistics": "Update interval for daily/monthly statistics (minutes)",
             "interval_fetch": "Update interval (minutes)",
             "imperial_distance": "Use imperial distance units (miles)"
@@ -59,6 +60,23 @@
         "auth_error": "Invalid credentials provided."
       },
       "abort": {}
+    },
+    "services": {
+      "get_trips": {
+        "name": "Get trips",
+        "description": "Return saved trips for up to 367 UTC days, including both dates.",
+        "fields": {
+          "device_id": {
+            "name": "Vehicle"
+          },
+          "start": {
+            "name": "Start date"
+          },
+          "end": {
+            "name": "End date"
+          }
+        }
+      }
     },
     "issues": {},
     "entity": {

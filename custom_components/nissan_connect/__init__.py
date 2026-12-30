@@ -1,22 +1,55 @@
 import logging
 from datetime import timedelta
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+import voluptuous as vol
+from homeassistant.core import SupportsResponse
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_get_config_entry, async_register_admin_service
 from homeassistant.helpers import device_registry as dr
 from .kamereon import NCISession, NissanAuthError, redact_vin
-from .coordinator import KamereonFetchCoordinator, KamereonPollCoordinator, StatisticsCoordinator
+from .coordinator import KamereonFetchCoordinator, KamereonPollCoordinator, StatisticsCoordinator, trip_rows, trip_store
 from .const import *
 
 _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup(hass, config) -> bool:
+    async def get_trips(call):
+        start, end = call.data["start"], call.data["end"]
+        if not 0 <= (end - start).days <= 366:
+            raise ServiceValidationError("Select 1 to 367 days in chronological order")
+        device = dr.async_get(hass).async_get(call.data["device_id"])
+        if not device or not device.config_entry_id:
+            raise ServiceValidationError("Unknown vehicle")
+        entry = async_get_config_entry(hass, DOMAIN, device.config_entry_id)
+        saved = await trip_store(hass, entry).async_load() if entry.data.get("save_trips") else None
+        if not saved or device.id not in saved:
+            raise ServiceValidationError("No saved trip history for this vehicle")
+        first, last = start.isoformat(), end.isoformat()
+        return {"trips": trip_rows(row for row in saved[device.id] if first <= row[0][:10] <= last)}
+
+    async_register_admin_service(
+        hass, DOMAIN, "get_trips", get_trips,
+        schema=vol.Schema({"device_id": str, "start": cv.date, "end": cv.date}, required=True),
+        supports_response=SupportsResponse.ONLY,
+    )
     return True
+
+
+async def async_remove_entry(hass, entry):
+    """Forget local history when the account is removed."""
+    await trip_store(hass, entry).async_remove()
 
 
 async def async_update_listener(hass, entry):
     """Handle options flow credentials update."""
     config = entry.data
     account_id = config['email']
+
+    stats = hass.data[DOMAIN][account_id][DATA_COORDINATOR_STATISTICS]
+    if "save_trips" in config and bool(stats.trip_store) != config["save_trips"]:
+        await hass.config_entries.async_reload(entry.entry_id)
+        return
 
     sessions = {
         vehicle.session
@@ -102,7 +135,7 @@ async def async_setup_entry(hass, entry):
     coordinator = data[DATA_COORDINATOR_FETCH] = KamereonFetchCoordinator(hass, config)
     poll_coordinator = data[DATA_COORDINATOR_POLL] = KamereonPollCoordinator(hass, config)
     stats_coordinator = data[DATA_COORDINATOR_STATISTICS] = StatisticsCoordinator(
-        hass, config)
+        hass, config, entry)
 
     _LOGGER.debug("Initialising entities")
     await hass.config_entries.async_forward_entry_setups(entry, ENTITY_TYPES)
