@@ -434,6 +434,25 @@ def test_cockpit_falls_back_to_v2_when_gateway_does_not_implement_v1(requests_mo
     ]
 
 
+@pytest.mark.parametrize("cockpit, expected", [
+    # A 2021 Qashqai (petrol) answers 0 litres with range left
+    ({"fuelAutonomy": 300, "fuelQuantity": 0.0}, None),
+    ({"fuelAutonomy": 300.0, "fuelQuantity": 21.5}, 21.5),
+    # No range left, or no range at all: 0 may be true, so it is kept
+    ({"fuelAutonomy": 0, "fuelQuantity": 0.0}, 0.0),
+    ({"fuelQuantity": 0.0}, 0.0),
+])
+def test_zero_fuel_quantity_with_range_left_is_unknown(requests_mock, cockpit, expected):
+    vehicle = _vehicle(requests_mock, model="QASHQAI")
+    requests_mock.get(f"{CAR_BASE_URL}v1/cars/TEST-VIN/cockpit", json={"data": {
+        "attributes": {**cockpit, "totalMileage": 1000}}})
+
+    vehicle.fetch_cockpit()
+
+    assert vehicle.fuel_quantity == expected
+    assert vehicle.fuel_autonomy == cockpit.get("fuelAutonomy")
+
+
 def test_cockpit_version_is_resolved_only_once(requests_mock):
     """After the first fetch we must stop calling the unsupported version."""
     vehicle = _vehicle(requests_mock)
