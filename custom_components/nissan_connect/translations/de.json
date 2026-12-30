@@ -137,6 +137,12 @@
         "last_updated": {
           "name": "zuletzt aktualisiert"
         },
+        "last_trip_end": {
+          "name": "Ende der letzten Fahrt"
+        },
+        "last_trip_distance": {
+          "name": "Entfernung der letzten Fahrt"
+        },
         "daily_distance": {
           "name": "zurückgelegte Entfernung (heute)"
         },

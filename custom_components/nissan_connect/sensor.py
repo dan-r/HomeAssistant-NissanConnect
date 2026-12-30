@@ -63,6 +63,12 @@ async def async_setup_entry(hass, config, async_add_entities):
                     StatisticSensor(coordinator_stats, data[vehicle], 'monthly', lambda x: x.total_distance / x.consumed_electricity, 'monthly_efficiency', 'mdi:ev-station', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 2, imperial_distance, state_class=SensorStateClass.MEASUREMENT),
                 ]
 
+        if data[vehicle].has_trip_list:
+            entities += [
+                TimestampSensor(coordinator, data[vehicle], 'last_trip_end', 'last_trip_end', 'mdi:flag-checkered'),
+                LastTripDistanceSensor(coordinator, data[vehicle], imperial_distance),
+            ]
+
         entities.append(OdometerSensor(coordinator, data[vehicle], imperial_distance))
 
     async_add_entities(entities, update_before_add=True)
@@ -283,6 +289,29 @@ class OdometerSensor(KamereonEntity, SensorEntity):
     def icon(self):
         """Icon of the sensor."""
         return "mdi:counter"
+
+
+class LastTripDistanceSensor(KamereonEntity, SensorEntity):
+    """Distance of the latest trip."""
+    _attr_translation_key = "last_trip_distance"
+    _attr_device_class = SensorDeviceClass.DISTANCE
+    _attr_native_unit_of_measurement = UnitOfLength.KILOMETERS
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, coordinator, vehicle, imperial_distance):
+        if imperial_distance:
+            self._attr_suggested_unit_of_measurement = UnitOfLength.MILES
+        KamereonEntity.__init__(self, coordinator, vehicle)
+
+    @property
+    def native_value(self):
+        """Return the state."""
+        return self.vehicle.last_trip_distance
+
+    @property
+    def icon(self):
+        """Icon of the sensor."""
+        return "mdi:map-marker-distance"
 
 
 class StatisticSensor(KamereonEntity, SensorEntity):

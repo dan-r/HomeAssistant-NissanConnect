@@ -137,6 +137,12 @@
             "last_updated": {
                 "name": "Laatst bijgewerkt"
             },
+            "last_trip_end": {
+                "name": "Einde laatste rit"
+            },
+            "last_trip_distance": {
+                "name": "Afstand laatste rit"
+            },
             "daily_distance": {
                 "name": "Dagelijkse ritafstand"
             },
