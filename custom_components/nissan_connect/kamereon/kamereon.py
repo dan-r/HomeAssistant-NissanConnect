@@ -1323,6 +1323,10 @@ class Vehicle:
         if 'fuelLowWarning' in cockpit_data:
             self.fuel_low_warning = bool(cockpit_data.get('fuelLowWarning', False))
         self.fuel_quantity = cockpit_data.get('fuelQuantity')  # litres
+        # Some cars answer 0 litres with fuel in the tank. A tank that is
+        # really empty has no range left.
+        if self.fuel_quantity == 0 and self.fuel_autonomy:
+            self.fuel_quantity = None
         self.mileage = cockpit_data.get('mileage')
         self.total_mileage = cockpit_data.get('totalMileage')
 
