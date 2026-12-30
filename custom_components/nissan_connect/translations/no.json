@@ -137,6 +137,12 @@
         "last_updated": {
           "name": "Sist oppdatert"
         },
+        "last_trip_end": {
+          "name": "Siste tur slutt"
+        },
+        "last_trip_distance": {
+          "name": "Siste tur lengde"
+        },
         "daily_distance": {
           "name": "Daglig lengde"
         },

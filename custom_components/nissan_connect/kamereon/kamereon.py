@@ -34,6 +34,9 @@ REQUEST_TIMEOUT = 30
 # vehicle its range until Home Assistant restarts.
 BATTERY_STATUS_ERROR_LIMIT = 3
 
+# How far back to look for the latest trip
+LAST_TRIP_DAYS = 10
+
 _registry = {
     USERS: {},
     VEHICLES: {},
@@ -481,6 +484,7 @@ class Vehicle:
         self._cockpit_version = None
         self._battery_status_supported = True
         self._battery_status_errors = 0
+        self._trips_supported = True
         
         self.user_id = user_id
         self.vin = data['vin'].upper()
@@ -560,6 +564,9 @@ class Vehicle:
         self.fuel_quantity = None
         self.mileage = None
         self.total_mileage = None
+        self.has_trip_list = False
+        self.last_trip_end = None
+        self.last_trip_distance = None
 
     def _request(self, method, url, headers=None, params=None, data=None, max_retries=3):
         for attempt in range(max_retries):
@@ -636,7 +643,8 @@ class Vehicle:
         # is optional: a car with its privacy mode on answers 403 for the
         # location, and that must not stop the other data from loading.
         for fetch in (self.fetch_cockpit, self.fetch_location,
-                      self.fetch_hvac_status, self.fetch_lock_status):
+                      self.fetch_hvac_status, self.fetch_lock_status,
+                      self.fetch_last_trip):
             try:
                 fetch()
             except NissanAuthError:
@@ -1173,6 +1181,45 @@ class Vehicle:
         if not isinstance(summaries, list):
             raise ValueError("Trip summaries must be a list")
         return [TripSummary(s, self.vin) for s in summaries]
+
+    def fetch_last_trip(self):
+        """Fetch when the latest trip ended and how long it was.
+
+        trip-history only has totals per day, month or year, and its
+        lastTripEnd is the end of the period, not of a trip. This endpoint
+        lists each trip, in no particular order.
+        """
+        if Feature.DRIVING_JOURNEY_HISTORY not in self.features or not self._trips_supported:
+            return
+        end = datetime.datetime.now(datetime.UTC).date()
+        start = end - datetime.timedelta(days=LAST_TRIP_DAYS)
+        resp = self._get(
+            '{}v1/cars/{}/trips'.format(self.session.settings['car_adapter_base_url'], self.vin),
+            headers={'Content-Type': 'application/vnd.api+json'},
+            params={
+                'start': start.strftime('%Y%m%d'),
+                'end': end.strftime('%Y%m%d')
+            }
+        )
+        if resp.status_code in (403, 404, 501):
+            # With 404 and 501 the car does not have it, so do not ask again
+            # until a reload. A 403 may be the privacy mode, which ends.
+            _LOGGER.debug("No trip list for #%s (HTTP %s)", self.vin[-3:], resp.status_code)
+            self._trips_supported = resp.status_code == 403
+            return
+        if not 200 <= resp.status_code < 300:
+            raise ValueError(f"Trip list request failed with HTTP {resp.status_code}")
+        body = resp.json()
+        if 'errors' in body:
+            raise ValueError(body['errors'])
+        trips = [
+            (datetime.datetime.fromisoformat(trip['endDate'].replace('Z','+00:00')), trip.get('distance'))
+            for trip in body['data']['attributes']['journeys'] if trip.get('endDate')
+        ]
+        self.has_trip_list = True
+        # With no trips in these days, the one we already know is still the latest
+        if trips:
+            self.last_trip_end, self.last_trip_distance = max(trips, key=lambda trip: trip[0])  # km
 
     def fetch_notifications(
             self,

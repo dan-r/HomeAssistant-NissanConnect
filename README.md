@@ -87,6 +87,8 @@ This integration exposes the following entities. Please note that entities will 
     * Fuel Level
     * Odometer
     * Last Updated
+    * Last Trip End
+    * Last Trip Distance
     * Daily Distance
     * Daily Trips
     * Daily Efficiency (EV Only)
