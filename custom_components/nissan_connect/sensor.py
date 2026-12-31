@@ -1,5 +1,6 @@
 import logging
 import math
+from datetime import datetime, timezone
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -11,6 +12,8 @@ from homeassistant.components.sensor import SensorStateClass
 from .base import KamereonEntity
 from .kamereon import ChargingSpeed, Feature
 from .const import DOMAIN, DATA_VEHICLES, DATA_COORDINATOR_FETCH, DATA_COORDINATOR_STATISTICS
+from homeassistant.const import UnitOfSpeed
+from homeassistant.util import dt as dt_util
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -50,6 +53,10 @@ async def async_setup_entry(hass, config, async_add_entities):
             entities.append(InternalTemperatureSensor(coordinator, data[vehicle]))
         if data[vehicle].external_temperature is not None:
             entities.append(ExternalTemperatureSensor(coordinator, data[vehicle]))
+        if data[vehicle].restrictions is not None:
+            entities += [SpeedLimitSensor(coordinator, data[vehicle]),
+                         CurfewSensor(coordinator, data[vehicle]),
+                         AreaRestrictionSensor(coordinator, data[vehicle])]
         if Feature.DRIVING_JOURNEY_HISTORY in data[vehicle].features:
             entities += [
                 StatisticSensor(coordinator_stats, data[vehicle], 'daily', lambda x: x.total_distance, 'daily_distance', 'mdi:map-marker-distance', SensorDeviceClass.DISTANCE, UnitOfLength.KILOMETERS, 0, imperial_distance),
@@ -395,3 +402,82 @@ class TimestampSensor(KamereonEntity, SensorEntity):
             return None
         return val.isoformat()
 
+
+
+def _enabled(vehicle, key):
+    return [item for item in (vehicle.restrictions or {}).get(key, []) if item.get('enable')]
+
+
+class SpeedLimitSensor(KamereonEntity, SensorEntity):
+    """Lowest speed limit that is switched on in the app."""
+    _attr_translation_key = "speed_limit"
+    _attr_device_class = SensorDeviceClass.SPEED
+    _attr_native_unit_of_measurement = UnitOfSpeed.KILOMETERS_PER_HOUR
+    _attr_icon = "mdi:speedometer"
+
+    @property
+    def native_value(self):
+        limits = [item.get('parameters', {}).get('speedLimit') for item in _enabled(self.vehicle, 'speedRestrictions')]
+        limits = [v for v in limits if isinstance(v, (int, float))]
+        return min(limits) if limits else None
+
+    @property
+    def extra_state_attributes(self):
+        return {'limits': [
+            {'id': item.get('id'), 'enabled': item.get('enable'), 'speed_limit': item.get('parameters', {}).get('speedLimit'),
+             'repeat': item.get('cyclic'), 'valid_from': item.get('startDate'), 'valid_to': item.get('endDate')}
+            for item in (self.vehicle.restrictions or {}).get('speedRestrictions', [])]}
+
+
+class CurfewSensor(KamereonEntity, SensorEntity):
+    """Time window of the first curfew that is switched on, in local time."""
+    _attr_translation_key = "curfew"
+    _attr_icon = "mdi:clock-alert-outline"
+
+    @staticmethod
+    def _local(value):
+        # The API gives UTC times such as "19:38Z"
+        try:
+            hour, minute = value.rstrip('Z').split(':')[:2]
+            moment = datetime.now(timezone.utc).replace(hour=int(hour), minute=int(minute), second=0, microsecond=0)
+            return dt_util.as_local(moment).strftime('%H:%M')
+        except (AttributeError, ValueError):
+            return None
+
+    @property
+    def native_value(self):
+        for item in _enabled(self.vehicle, 'curfewRestrictions'):
+            parameters = item.get('parameters', {})
+            begin, end = self._local(parameters.get('beginTime')), self._local(parameters.get('endTime'))
+            if begin and end:
+                return f"{begin}-{end}"
+        return None
+
+    @property
+    def extra_state_attributes(self):
+        return {'curfews': [
+            {'id': item.get('id'), 'enabled': item.get('enable'), 'begin': self._local(item.get('parameters', {}).get('beginTime')),
+             'end': self._local(item.get('parameters', {}).get('endTime')), 'repeat': item.get('cyclic')}
+            for item in (self.vehicle.restrictions or {}).get('curfewRestrictions', [])]}
+
+
+class AreaRestrictionSensor(KamereonEntity, SensorEntity):
+    """Number of area limits that are switched on.
+
+    The position and the address of each zone are not exposed.
+    """
+    _attr_translation_key = "area_restrictions"
+    _attr_icon = "mdi:map-marker-radius"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self):
+        return len(_enabled(self.vehicle, 'areaRestrictions'))
+
+    @property
+    def extra_state_attributes(self):
+        return {'zones': [
+            {'id': item.get('id'), 'enabled': item.get('enable'), 'radius_m': item.get('parameters', {}).get('radius'),
+             'inside': item.get('parameters', {}).get('inclusive'), 'repeat': item.get('cyclic'),
+             'valid_from': item.get('startDate'), 'valid_to': item.get('endDate')}
+            for item in (self.vehicle.restrictions or {}).get('areaRestrictions', [])]}
