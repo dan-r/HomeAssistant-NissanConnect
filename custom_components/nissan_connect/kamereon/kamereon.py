@@ -527,8 +527,8 @@ class Vehicle:
         }
         self.range_hvac_off = None
         self.range_hvac_on = None
-        self.charging = ChargingStatus.NOT_CHARGING
-        self.plugged_in = PluggedStatus.NOT_PLUGGED
+        self.charging = None
+        self.plugged_in = None
         self.plugged_in_time = None
         self.unplugged_time = None
         self.battery_status_last_updated = None
@@ -976,6 +976,18 @@ class Vehicle:
                 self.vin[-3:], errors)
             self._battery_status_supported = False
 
+    @staticmethod
+    def _known_status(status, value):
+        """The charging or plug status, or None if it is missing or unclear.
+
+        The Micra EV sends 0.3 both while it charges and while it does not.
+        """
+        try:
+            return status(value)
+        except ValueError:
+            _LOGGER.debug("Unknown %s from the battery API: %s", status.__name__, value)
+            return None
+
     def fetch_battery_status(self):
         if not self._battery_status_supported:
             return
@@ -1028,8 +1040,8 @@ class Vehicle:
         if self.range_hvac_on is None and Feature.BATTERY_STATUS not in self.features:
             return
 
-        self.charging = ChargingStatus(battery_data.get('chargeStatus', 0))
-        self.plugged_in = PluggedStatus(battery_data.get('plugStatus', 0))
+        self.charging = self._known_status(ChargingStatus, battery_data.get('chargeStatus'))
+        self.plugged_in = self._known_status(PluggedStatus, battery_data.get('plugStatus'))
         if 'vehiclePlugTimestamp' in battery_data:
             self.plugged_in_time = datetime.datetime.fromisoformat(battery_data['vehiclePlugTimestamp'].replace('Z','+00:00'))
         if 'vehicleUnplugTimestamp' in battery_data:
@@ -1088,26 +1100,13 @@ class Vehicle:
             )
         }
 
-        try:
-            self.plugged_in = PluggedStatus(battery_data.get('plugStatus', 0))
-        except (TypeError, ValueError):
-            _LOGGER.debug(
-                "Unknown plugStatus from v3 battery API: %s",
-                battery_data.get('plugStatus')
-            )
+        self.plugged_in = self._known_status(PluggedStatus, battery_data.get('plugStatus'))
         charging_status = battery_data.get('chargingStatus')
 
         if charging_status is None:
             charging_status = battery_data.get('chargeStatus')
 
-        if charging_status is not None:
-            try:
-                self.charging = ChargingStatus(charging_status)
-            except (TypeError, ValueError):
-                _LOGGER.debug(
-                    "Unknown charging status from v3 battery API: %s",
-                    charging_status
-                )
+        self.charging = self._known_status(ChargingStatus, charging_status)
 
         if 'vehiclePlugTimestamp' in battery_data:
             try:

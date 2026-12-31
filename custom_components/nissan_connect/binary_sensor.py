@@ -1,6 +1,5 @@
 """Support for Kamereon cars."""
 from homeassistant.components.binary_sensor import BinarySensorEntity, BinarySensorDeviceClass
-from homeassistant.const import STATE_UNKNOWN
 
 from .base import KamereonEntity
 from .kamereon import ChargingStatus, PluggedStatus, LockStatus, Feature
@@ -39,7 +38,7 @@ class ChargingStatusEntity(KamereonEntity, BinarySensorEntity):
     def is_on(self):
         """Return True if the binary sensor is on."""
         if self.vehicle.charging is None:
-            return STATE_UNKNOWN
+            return None
         return self.vehicle.charging is ChargingStatus.CHARGING
 
     @property
@@ -66,7 +65,7 @@ class PluggedStatusEntity(KamereonEntity, BinarySensorEntity):
     def is_on(self):
         """Return True if the binary sensor is on."""
         if self.vehicle.plugged_in is None:
-            return STATE_UNKNOWN
+            return None
         return self.vehicle.plugged_in is PluggedStatus.PLUGGED
 
     @property
