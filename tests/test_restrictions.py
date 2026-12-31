@@ -20,14 +20,15 @@ AREA = {"id": "a1", "enable": True, "cyclic": "daily",
                        "latitude": 1.0, "longitude": 2.0, "address": "somewhere"}}
 
 
-def _vehicle(requests_mock):
+def _vehicle(requests_mock, service="884", state="ACTIVATED"):
     """A vehicle whose session is already authenticated."""
     requests_mock.get(
         "https://alliance-platform-usersadapter-prod.apps.eu2.kamereon.io/"
         "user-adapter/v1/users/current",
         json={"userId": "test-user"})
     requests_mock.get(f"{BFF_BASE_URL}v5/users/test-user/cars", json={"data": [{
-        "vin": "test-vin", "modelName": "QASHQAI"}]})
+        "vin": "test-vin", "modelName": "QASHQAI",
+        "services": [{"id": service, "activationState": state}]}]})
     session = NCISession(region="EU")
     session._install_kamereon_token({
         "access_token": "kamereon-access-token",
@@ -77,6 +78,28 @@ def test_an_error_body_raises_and_keeps_them_unknown(requests_mock):
 
     with pytest.raises(ValueError):
         vehicle.fetch_restrictions()
+    assert vehicle.restrictions is None
+
+
+@pytest.mark.parametrize("service", ["98", "281", "282", "884", "893", "894"])
+def test_any_of_the_limit_services_is_enough(requests_mock, service):
+    vehicle = _vehicle(requests_mock, service)
+    _restrictions(requests_mock, {"speedRestrictions": [SPEED]})
+
+    vehicle.fetch_restrictions()
+
+    assert vehicle.restrictions["speedRestrictions"] == [SPEED]
+
+
+@pytest.mark.parametrize("service, state", [("282", "DEACTIVATED"), ("1", "ACTIVATED")])
+def test_the_limits_are_not_requested_without_an_active_service(requests_mock, service, state):
+    """That request would answer 403, and log a warning, on every update."""
+    vehicle = _vehicle(requests_mock, service, state)
+    before = requests_mock.call_count
+
+    vehicle.fetch_restrictions()
+
+    assert requests_mock.call_count == before
     assert vehicle.restrictions is None
 
 

@@ -21,6 +21,9 @@ from .kamereon_const import *
 
 _LOGGER = logging.getLogger(__name__)
 
+# Curfew, zone and speed alerts, with the older and the renumbered IDs
+RESTRICTION_SERVICES = {'98', '281', '282', '884', '893', '894'}
+
 # Cockpit API versions to try, in order. Renault-derived gateways (the RVG
 # fitted to the Townstar and the new Micra) only implement v2 and answer v1
 # with "Not supported Feature"; every other car is still served by v1.
@@ -556,6 +559,10 @@ class Vehicle:
         self.fuel_consumption = None
         self.fuel_economy = None
         self.restrictions = None
+        # Without one of these services the limits answer 403 on every update
+        self.restrictions_available = any(
+            str(u.get('id')) in RESTRICTION_SERVICES and u.get('activationState') == 'ACTIVATED'
+            for u in data.get('services', []))
         self.fuel_level = None
         self.fuel_low_warning = None
         self.fuel_quantity = None
@@ -637,6 +644,8 @@ class Vehicle:
         Served by the same host as the vehicle list. Each list is empty
         when nothing is set.
         """
+        if not self.restrictions_available:
+            return
         resp = self._get(
             '{}v1/cars/{}/settings/gfc_restrictions'.format(self.session.settings['user_base_url'], self.vin),
             headers={'Content-Type': 'application/vnd.api+json'}
