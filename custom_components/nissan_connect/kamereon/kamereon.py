@@ -557,6 +557,7 @@ class Vehicle:
         self.fuel_economy = None
         self.fuel_level = None
         self.fuel_low_warning = None
+        self.notifications = None
         self.fuel_quantity = None
         self.mileage = None
         self.total_mileage = None
@@ -631,6 +632,13 @@ class Vehicle:
         )
 
     def fetch_all(self):
+        try:
+            self.fetch_notifications_summary()
+        except NissanAuthError:
+            raise
+        except Exception as error:
+            _LOGGER.warning("fetch_notifications_summary failed for #%s, keeping the other data: %s",
+                          self.vin[-3:], redact_vin(error, self.vin))
         self.fetch_battery_status()
         # The battery is the one the integration cannot do without. The rest
         # is optional: a car with its privacy mode on answers 403 for the
@@ -687,6 +695,28 @@ class Vehicle:
         if 'errors' in body:
             raise ValueError(body['errors'])
         return body
+
+    def fetch_notifications_summary(self):
+        """Fetch the kind, category, status and time of the latest notifications.
+
+        Served by the same host as the vehicle list. Only those four fields
+        are kept: the title, text and data of a notification can hold
+        addresses.
+        """
+        resp = self._get(
+            '{}v1/notifications/users/{}/vehicles/{}'.format(self.session.settings['user_base_url'], self.user_id, self.vin)
+        )
+        body = resp.json()
+        if 'errors' in body:
+            raise ValueError(body['errors'])
+        messages = ((body.get('data') or {}).get('attributes') or {}).get('messages') or []
+        notifications = [
+            {'key': m.get('notificationKey'), 'category': m.get('categoryKey'),
+             'status': m.get('status'), 'timestamp': m.get('timestamp')}
+            for m in messages if isinstance(m, dict) and m.get('timestamp')
+        ]
+        notifications.sort(key=lambda n: n['timestamp'], reverse=True)
+        self.notifications = notifications
 
     def fetch_location(self):
         if Feature.MY_CAR_FINDER not in self.features:
