@@ -174,6 +174,7 @@ class NissanOptionsFlow(OptionsFlow):
                 vol.Required(
                     "interval_statistics", default=self._config_entry.data.get("interval_statistics", DEFAULT_INTERVAL_STATISTICS)
                 ): vol.All(int, vol.Range(min=1)),
+                vol.Required("save_trips", default=self._config_entry.data.get("save_trips", False)): bool,
                 # Excluded from config flow under #61
                 # vol.Required(
                 #     "imperial_distance", default=self._config_entry.data.get("imperial_distance", False)): bool

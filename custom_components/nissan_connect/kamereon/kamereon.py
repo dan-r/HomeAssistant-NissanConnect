@@ -1174,6 +1174,31 @@ class Vehicle:
             raise ValueError("Trip summaries must be a list")
         return [TripSummary(s, self.vin) for s in summaries]
 
+    def fetch_journeys(self, start, end):
+        """Read individual trips, which trip-history only reports as totals."""
+        response = self._get(
+            '{}v1/cars/{}/trips'.format(self.session.settings['car_adapter_base_url'], self.vin),
+            headers={'Content-Type': 'application/vnd.api+json'},
+            params={'start': start.strftime('%Y%m%d'), 'end': end.strftime('%Y%m%d')},
+        )
+        if response.status_code != 200:
+            raise ValueError(f"Trip list request failed with HTTP {response.status_code}")
+        body = response.json()
+        rows = body['data']['attributes']['journeys']
+        if 'errors' in body or not isinstance(rows, list):
+            raise ValueError("Invalid trip list")
+        trips = []
+        for row in rows:
+            stamp = datetime.datetime.fromisoformat(row['endDate'])
+            km = row['distance']
+            if stamp.tzinfo is None or type(km) not in (int, float) or not 0 <= km < float('inf'):
+                raise ValueError("Invalid trip")
+            stamp = stamp.astimezone(datetime.UTC)
+            if not start <= stamp.date() <= end:
+                raise ValueError("Trip outside requested dates")
+            trips.append((stamp.isoformat(), km))
+        return trips
+
     def fetch_notifications(
             self,
             language: Language=None,

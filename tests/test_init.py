@@ -2,12 +2,16 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, ServiceValidationError
+from homeassistant.helpers.service import async_get_all_descriptions
 
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from custom_components.nissan_connect import (
     async_migrate_entry,
+    async_remove_entry,
+    async_setup,
     async_setup_entry,
     async_update_listener,
 )
@@ -19,7 +23,9 @@ from custom_components.nissan_connect.const import (
     DATA_VEHICLES,
     DOMAIN,
 )
-from custom_components.nissan_connect.kamereon import NissanAuthError
+from custom_components.nissan_connect.coordinator import StatisticsCoordinator
+from custom_components.nissan_connect.kamereon import Feature, NissanAuthError
+from custom_components.nissan_connect.sensor import StatisticSensor
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 
@@ -218,3 +224,67 @@ async def test_setup_rewrites_legacy_device_identifiers(hass):
     assert migrated_entity is not None
     assert migrated_entity.device_id == device.id
     assert migrated_entity.entity_id == "sensor.my_leaf_battery_level"
+
+
+async def test_get_trips(hass):
+    entry = MockConfigEntry(domain=DOMAIN, data={"email": "account", "save_trips": True},
+                            state=ConfigEntryState.LOADED)
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "VIN")})
+    car = MagicMock(vin="VIN", features=[Feature.DRIVING_JOURNEY_HISTORY])
+    car.fetch_trip_histories.return_value = []
+    account = {DATA_VEHICLES: {"VIN": car}}
+    hass.data[DOMAIN] = {"account": account}
+    await async_setup(hass, {})
+    action = (await async_get_all_descriptions(hass))[DOMAIN]["get_trips"]
+    assert set(action["fields"]) == {"device_id", "start", "end"}
+
+    async def read(**changes):
+        return await hass.services.async_call(DOMAIN, "get_trips", {
+            "device_id": device.id, "start": "2026-03-01", "end": "2026-03-02", **changes
+        }, blocking=True, return_response=True)
+
+    def setup():
+        coordinator = StatisticsCoordinator(hass, entry.data, entry)
+        account[DATA_COORDINATOR_STATISTICS] = coordinator
+        return coordinator
+
+    trips = [(f"2026-03-01T0{n}:00:00+00:00", n) for n in (3, 5, 1, 4, 2, 6)]
+    await StatisticsCoordinator(hass, {"email": "account"}, entry).async_refresh()
+    car.fetch_journeys.assert_not_called()
+    car.fetch_journeys.return_value = trips
+    coordinator = setup()
+    with patch("homeassistant.helpers.storage.Store.async_save"):
+        await coordinator.async_refresh()
+    with pytest.raises(ServiceValidationError):
+        await read()
+    await coordinator.async_refresh()
+    with patch("homeassistant.helpers.storage.Store.async_save") as save:
+        await coordinator.async_refresh()
+        save.assert_not_called()
+    assert [t["distance_km"] for t in (await read())["trips"]] == [1, 2, 3, 4, 5, 6]
+    sensor = StatisticSensor(coordinator, car, "daily", None, "daily_trips", "mdi:hiking", None, None, 0)
+    assert [t["distance_km"] for t in sensor.extra_state_attributes["recent_trips"]] == [6, 5, 4, 3, 2]
+    assert await read(start="2026-03-02") == {"trips": []}
+    for invalid in ({"device_id": "unknown"}, {"end": "2026-02-28"}):
+        with pytest.raises(ServiceValidationError):
+            await read(**invalid)
+
+    old, coordinator = coordinator, setup()
+    car.fetch_journeys.return_value = [("2026-03-01T10:00:00+00:00", 7)]
+    await old.async_refresh()
+    assert len((await read())["trips"]) == 6
+
+    car.fetch_journeys.side_effect = ValueError()
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert len((await read())["trips"]) == 6
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    with pytest.raises(ServiceValidationError):
+        await read()
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    await async_remove_entry(hass, entry)
+    await setup().async_refresh()
+    with pytest.raises(ServiceValidationError):
+        await read()

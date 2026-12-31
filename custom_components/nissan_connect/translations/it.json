@@ -44,6 +44,7 @@
                     "password": "Password",
                     "interval": "Intervallo di polling (minuti)",
                     "interval_charging": "Intervallo di polling durante la ricarica (minuti)",
+                    "save_trips": "Salva i viaggi in locale e mostra gli ultimi cinque sul sensore dei viaggi giornalieri",
                     "interval_statistics": "Intervallo di aggiornamento per le statistiche giornaliere/mensili (minuti)",
                     "interval_fetch": "Intervallo di aggiornamento (minuti)",
                     "imperial_distance": "Utilizza unità di misura imperiali per la distanza"
@@ -59,6 +60,23 @@
             "auth_error": "Credenziali fornite non valide."
         },
         "abort": {}
+    },
+    "services": {
+      "get_trips": {
+        "name": "Consulta viaggi",
+        "description": "Restituisce i viaggi salvati tra due date UTC incluse, fino a 367 giorni.",
+        "fields": {
+          "device_id": {
+            "name": "Veicolo"
+          },
+          "start": {
+            "name": "Data iniziale"
+          },
+          "end": {
+            "name": "Data finale"
+          }
+        }
+      }
     },
     "issues": {},
     "entity": {

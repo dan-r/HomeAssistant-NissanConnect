@@ -52,6 +52,17 @@ Following the model of leaf2mqtt, this integration can be set to use a different
 To prevent excessive 12v battery drain when plugged in but not charging for extended periods of time, the polling interval reverts to the standard interval after 4 consecutive updates show the car as plugged in but not charging.
 This logic was added to give the benefit of quicker response times on the charging status binary sensor, which can be especially useful when charging with load-balanced or 'smart' chargers.
 
+## Individual trips
+
+For vehicles with driving history, enable **Save trips locally** in the integration options.
+Each statistics update reads the last ten UTC days without waking the car. Longer gaps can leave trips missing.
+Anyone who can read the Daily Trips sensor can see the latest five trips in `recent_trips`, excluded from Recorder.
+Disabling collection keeps the archive. Removing the integration entry deletes it.
+
+In Developer tools > Actions, administrators can run **NissanConnect: Get trips** (`nissan_connect.get_trips`).
+Select a vehicle and up to 367 UTC days, both dates inclusive. The action returns local `trips`
+with `end` (UTC) and `distance_km`, oldest first.
+
 ## Reporting Problems
 When opening an issue, please attach the integration's diagnostics: Settings > Devices & services > NissanConnect > ⋮ > Download diagnostics. They show what the car reports to Nissan and which features it has. Your email address, password, VIN, registration, nickname and location are removed from the file.
 

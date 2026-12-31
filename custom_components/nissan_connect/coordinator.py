@@ -1,12 +1,16 @@
 import logging
 
 from calendar import monthrange
+from collections import Counter
 from datetime import timedelta
 from time import time
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from .const import DOMAIN, DATA_VEHICLES, DEFAULT_INTERVAL_POLL, DEFAULT_INTERVAL_CHARGING, DEFAULT_INTERVAL_STATISTICS, DEFAULT_INTERVAL_FETCH, DATA_COORDINATOR_FETCH, DATA_COORDINATOR_POLL
+from .const import DOMAIN, DATA_VEHICLES, DEFAULT_INTERVAL_POLL, DEFAULT_INTERVAL_CHARGING, DEFAULT_INTERVAL_STATISTICS, DEFAULT_INTERVAL_FETCH, DATA_COORDINATOR_FETCH, DATA_COORDINATOR_POLL, DATA_COORDINATOR_STATISTICS
 from .kamereon import Feature, PluggedStatus, ChargingStatus, Period, NissanAuthError, redact_vin
 
 _LOGGER = logging.getLogger(__name__)
@@ -160,15 +164,55 @@ class KamereonPollCoordinator(VehicleCoordinator):
         return True
 
 
+def trip_store(hass, entry):
+    return Store(hass, 1, f"{DOMAIN}.trips.{entry.entry_id}",
+                 atomic_writes=True, serialize_in_event_loop=False)
+
+
+def trip_rows(pairs):
+    return [{"end": stamp, "distance_km": km} for stamp, km in pairs]
+
+
 class StatisticsCoordinator(VehicleCoordinator):
-    def __init__(self, hass, config):
+    def __init__(self, hass, config, entry=None):
         """Initialise coordinator."""
         super().__init__(
             hass,
             config,
             name="Statistics Coordinator",
+            config_entry=entry,
             update_interval=timedelta(minutes=config.get("interval_statistics", DEFAULT_INTERVAL_STATISTICS)),
         )
+
+        self.trip_store = trip_store(hass, entry) if config.get("save_trips") else None
+        self.trips = None
+
+    async def _async_update_trips(self, vin, data):
+        entry = self.config_entry
+        device_id = dr.async_get_device_id_by_identifier(self.hass, (DOMAIN, vin), config_entry_id=entry.entry_id)
+        if self.trips is None:
+            self.trips = await self.trip_store.async_load() or {}
+        today = dt_util.utcnow().date()
+        try:
+            batch = await self._hass.async_add_executor_job(
+                self._vehicles[vin].fetch_journeys, today - timedelta(days=9), today)
+        except Exception as error:
+            _LOGGER.debug("Trip list unavailable: %s", type(error).__name__)
+        else:
+            # A reload can replace the coordinator while the GET is in flight.
+            if (self._hass.data[DOMAIN].get(self._account_id, {}).get(DATA_COORDINATOR_STATISTICS) is not self
+                    or not entry.data.get("save_trips")
+                    or entry.state not in (ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS)):
+                return
+            # There is no trip ID. Keep the highest multiplicity in any one response.
+            previous = self.trips.get(device_id, [])
+            added = Counter(batch) - Counter(map(tuple, previous))
+            if added or device_id not in self.trips:
+                rows = sorted(previous + [list(pair) for pair in added.elements()])
+                await self.trip_store.async_save({**self.trips, device_id: rows})
+                self.trips = await self.trip_store.async_load() or {}
+        if device_id in self.trips:
+            data["recent_trips"] = trip_rows(reversed(self.trips[device_id][-5:]))
 
     async def _async_update_data(self):
         """Fetch data from API."""
@@ -182,6 +226,11 @@ class StatisticsCoordinator(VehicleCoordinator):
                 'daily': await self._hass.async_add_executor_job(self._vehicles[vehicle].fetch_trip_histories, Period.DAILY),
                 'monthly': await self._hass.async_add_executor_job(self._vehicles[vehicle].fetch_trip_histories, Period.MONTHLY)
             }
+            if self.trip_store:
+                try:
+                    await self._async_update_trips(vehicle, output[vehicle])
+                except Exception as error:
+                    _LOGGER.warning("Trip history unavailable: %s", type(error).__name__)
 
         await self._async_update_vehicles(fetch)
 

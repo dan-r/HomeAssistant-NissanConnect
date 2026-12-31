@@ -5,6 +5,7 @@ import socket
 import struct
 import threading
 import time
+from datetime import date
 from urllib.parse import parse_qs, urlparse
 from oauthlib.oauth2 import TokenExpiredError
 from unittest.mock import patch
@@ -847,3 +848,18 @@ def test_trip_history_accepts_an_empty_list(requests_mock):
                       json={"data": {"attributes": {"summaries": []}}})
 
     assert vehicle.fetch_trip_histories() == []
+
+
+def test_fetch_journeys(requests_mock):
+    car = _vehicle(requests_mock)
+    day = date(2026, 3, 1)
+    url = f"{CAR_BASE_URL}v1/cars/TEST-VIN/trips?start=20260301&end=20260301"
+    rows = [{"endDate": "2026-03-02T00:15:00+01:00", "distance": 1.25}]
+    requests_mock.get(url, json={"data": {"attributes": {"journeys": rows}}})
+    assert car.fetch_journeys(day, day) == [("2026-03-01T23:15:00+00:00", 1.25)]
+    rows[0]["distance"] = -1
+    with pytest.raises(ValueError):
+        car.fetch_journeys(day, day)
+    requests_mock.get(url, status_code=403, json={"data": {"attributes": {"journeys": []}}})
+    with pytest.raises(ValueError, match="403"):
+        car.fetch_journeys(day, day)
