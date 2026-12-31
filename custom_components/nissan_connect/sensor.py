@@ -385,6 +385,8 @@ class LastNotificationSensor(KamereonEntity, SensorEntity):
     _attr_translation_key = "last_notification"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_icon = "mdi:bell-outline"
+    # Keep the rolling list out of the database: it would be stored again at every change
+    _unrecorded_attributes = frozenset({'recent'})
 
     @property
     def native_value(self):

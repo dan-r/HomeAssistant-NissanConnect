@@ -158,3 +158,7 @@ async def test_only_the_ten_latest_are_listed(vehicle, coordinator):
         for i in range(15)]
 
     assert len(LastNotificationSensor(coordinator, vehicle).extra_state_attributes["recent"]) == 10
+
+
+def test_the_list_is_not_recorded():
+    assert "recent" in LastNotificationSensor._unrecorded_attributes
