@@ -52,3 +52,19 @@ async def test_trip_period_rollover(hass, freezer, period):
 
     summaries.clear()
     assert await refresh() == 0
+
+
+@pytest.mark.parametrize("counts", [(2, 4), (4, 2)])
+async def test_the_summary_with_most_trips_is_used(hass, freezer, counts):
+    """Some cars return a summary per user for the same day, and one can miss trips."""
+    freezer.move_to("2026-01-02 12:00:00+00:00")
+    day = date(2026, 1, 2)
+    summaries = [SimpleNamespace(start=day, end=day, trip_count=count) for count in counts]
+    vehicle = Mock(vin="VIN", features=[Feature.DRIVING_JOURNEY_HISTORY])
+    vehicle.fetch_trip_histories.side_effect = lambda p: list(summaries) if p == Period.DAILY else []
+    hass.data[DOMAIN] = {"account": {DATA_VEHICLES: {vehicle.vin: vehicle}}}
+    coordinator = StatisticsCoordinator(hass, {"email": "account"})
+
+    await coordinator.async_refresh()
+
+    assert [s.trip_count for s in coordinator.data["VIN"]["daily"]] == [4]
