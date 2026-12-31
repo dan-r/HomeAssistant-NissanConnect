@@ -1,7 +1,9 @@
 import pytest
 from freezegun import freeze_time
+from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
+from custom_components.nissan_connect.diagnostics import TO_REDACT, _vehicle_diagnostics
 from custom_components.nissan_connect.kamereon import NCISession
 from custom_components.nissan_connect.sensor import (
     AreaRestrictionSensor,
@@ -101,6 +103,18 @@ def test_the_limits_are_not_requested_without_an_active_service(requests_mock, s
 
     assert requests_mock.call_count == before
     assert vehicle.restrictions is None
+
+
+def test_the_limits_are_left_out_of_the_diagnostics(requests_mock):
+    """They hold the position and the address of the zones."""
+    vehicle = _vehicle(requests_mock)
+    _restrictions(requests_mock, {"areaRestrictions": [AREA]})
+    vehicle.fetch_restrictions()
+
+    data = async_redact_data(_vehicle_diagnostics(vehicle), TO_REDACT)
+
+    assert data["restrictions"] == REDACTED
+    assert "somewhere" not in str(data)
 
 
 # entities

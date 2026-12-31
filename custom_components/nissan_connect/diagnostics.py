@@ -15,6 +15,7 @@ TO_REDACT = {
     "nickname",
     "registration_number",
     "location",
+    "restrictions",
     "picture_url",
 }
 
