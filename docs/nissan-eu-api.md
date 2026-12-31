@@ -6,6 +6,7 @@ Notes for people who develop or test this integration: which servers the MyNISSA
 
 - **The app.** The numbers and names come from the string resources of the EU MyNISSAN Android app (version 4.0.0), which maps each service ID to a name (`uid_<id>_<name>`), and from the list of endpoint paths the app declares. Only names, numbers and paths are written here, no code.
 - **One car.** Everything marked "tested" was run against one car: Qashqai J12, model year 2025, e-POWER, EU (the API calls it `GASOLINE` / `ICE`). Other models may differ. Please add what you see on yours.
+- **Reports from other owners.** jmrplens (Qashqai J12 2021, petrol, EU, `ccsGen` 0, older service numbers) and paoloavezzano (Qashqai e-POWER 2023, EU) checked many of these on their cars. What they saw is marked "2021" and "2023" and collected in "Differences between cars".
 - **Nothing here is documented by Nissan.** It can change without notice.
 
 ## Servers
@@ -153,11 +154,11 @@ What the app asks for remote charging: on a CCS2 car, 895 (or 299 in one app set
 
 | Host | Path | Content |
 |---|---|---|
-| car | `v2/cars/{vin}/cockpit` | `fuelAutonomy`, `totalMileage`, `dueMileage` (distance to the next service), `engineOilDrainingRange` |
+| car | `v2/cars/{vin}/cockpit` | `fuelAutonomy`, `totalMileage`, `engineOilDrainingRange` (distance left to the next service), `dueMileage` (the odometer reading when it is due, not a distance: it is `totalMileage` + `engineOilDrainingRange` on all three cars) |
 | car | `v1/cars/{vin}/location` | position and time |
 | car | `v1/cars/{vin}/lock-status` | `lockStatus`, `doorStatus*`, `engineHoodStatus`, `hatchStatus`, `doorLockStatus*`, `trunkLockStatus`, `windowStatus*`, `sunroofStatus` (`invalid` when the car has none), `hazardLampStatus` |
 | car | `v1/cars/{vin}/hvac-status` | internal temperature, `hvacStatus`, `remoteEngineStatus`, seat and defrost controls |
-| car (host to be confirmed) | `v1/cars/{vin}/pressure` | tyre pressures |
+| car | `v1/cars/{vin}/pressure` | tyre pressures (host confirmed on the 2021 car) |
 | BFF | `v1/cars/{vin}/health-status?canGen=` | `tyrePressure` (flPressure and so on, in millibar, and `*Status`), `malfunctionIndicatorLamps` (18 flags, 0 or 1), `maintenance` (empty on this car), `lastUpdateTime` |
 | BFF | `v2/cars/{vin}/health-status?canGen=` | same, wrapped in `attributes` |
 | BFF | `v1/cars/{vin}/vehicle-status` | health plus lock status in one answer |
@@ -168,11 +169,12 @@ What the app asks for remote charging: on a CCS2 car, 895 (or 299 in one app set
 | BFF | `v1/pin-status/{vin}` | `status` true or false |
 | route planner | `v1/users/{userId}/cars/{vin}/route-plans/history` | planned routes. Each has `origin`, `destinations` (list), `distance`, `driveTime`, `status`, `estimatedTimeOfDeparture`, `estimatedTimeOfArrival`, notification settings (`notificationTiming`, `notificationOnOffSetting`, `resNotificationTiming`, `resNotificationOnOffSetting`) and the flags `departureFlag`, `arrivalFlag`, `routeRecalculation`, `downloadTrafficInfo`. The origin and destinations hold positions, so never log them |
 | car | `v1/cars/{vin}/trip-history?type=&start=&end=` | `type` 0 day, 1 month, 2 year (3 and 4 answer 400, there are no quarterly summaries). A summary has `tripsNumber`, `distance`, `duration`, `firstTripStart`, `lastTripEnd`, `consumedFuel`, `consumedElectricity`, `savedElectricity`, `co2Saving` and `day`, `month` or `year`. `co2Saving` is not reliable (about 119000 for 700 km on a petrol hybrid). Cost fields (`averageCost`, `fuelCost`) appear only if the owner sets a price in the app. The app computes the consumption from `consumedFuel` and `distance` |
+| car | `v1/cars/{vin}/trips?start=YYYYMMDD&end=YYYYMMDD` | the single trips: a list of `journeys`, each with only `endDate` (real time, UTC) and `distance` (km), in no particular order. Found by jmrplens, answers on all three cars. See "Trips" below |
 | route planner | `vehicles/{vin}/timezone` | time zone id and offset. **It also returns the car's position**, so redact it before logging |
 
 Notification keys seen: `status.lock.reminder`, `status.door.reminder`, `status.trunk.reminder`, `status.hazard.reminder`, `privacy.mode.on`, `privacy.mode.off`, `burglar.car.stolen`, `svt.service.readiness`, `svt.service.activation`.
 
-The 18 warning lamps seen: `absWarning`, `airbagWarning`, `brakeFluidWarning`, `emergencyBrakingWarning`, `powerSteeringWarning`, `oilPressureWarning`, `oilPressureSwitch`, `globalServWarning`, `globalStopWarning`, `batteryLowWarning`, `batteryHighWarning`, `evBatteryLevelWarning`, `powerLimitationAlert`, `parkingLightWarning`, `lampRequest`, `tyrePressureWarning`, `afuFailure`, `evAlertCrbsFailureDisplay`. `oilPressureSwitch` reads 1 on a car with no lamp lit, so it looks like a switch state. Nobody has seen a lamp lit yet.
+The 18 warning lamps seen: `absWarning`, `airbagWarning`, `brakeFluidWarning`, `emergencyBrakingWarning`, `powerSteeringWarning`, `oilPressureWarning`, `oilPressureSwitch`, `globalServWarning`, `globalStopWarning`, `batteryLowWarning`, `batteryHighWarning`, `evBatteryLevelWarning`, `powerLimitationAlert`, `parkingLightWarning`, `lampRequest`, `tyrePressureWarning`, `afuFailure`, `evAlertCrbsFailureDisplay`. `oilPressureSwitch` reads 1 on a car with no lamp lit, so it looks like a switch state. It reads 1 on the 2021 car too. Nobody has seen a lamp lit yet.
 
 ### Read, tested, not available
 
@@ -191,8 +193,37 @@ There are also endpoints that change the owner's settings (restrictions, reminde
 - Time stamps are UTC with a `Z`. The car reports its own time of the last contact in `lastUpdateTime`. It changes when the car is woken (the update button), not when the integration polls.
 - Tyre pressures are in millibar (2520 is 2.52 bar).
 - `remoteEngineStatus` values in the app: 0 unavailable, 3 normal only, 6 wait pre-soak, 9 customer, 12 engine running. A parked car reported 6.
+- `health-status` and `vehicle-status` also answer without `canGen` (2021). `health-status` answers on the car adapter too, wrapped in `data.attributes`.
+- `fuelQuantity` in the cockpit cannot be trusted on every car: it is 0 with fuel in the tank on the 2021 car, and missing on the 2023 one.
 - The API labels an e-POWER car as petrol (`GASOLINE`) and `ICE`.
 - In the vehicle list each service has only `id`, `activationState` and `features`. The `features` list holds one entry with the same number as the service and the same state: there are no sub-features and no start or expiry dates. The subscription store is described in the next section.
+
+### Trips
+
+- **Times.** `firstTripStart` and `lastTripEnd` of a `trip-history` summary are not trip times: for a past day they are 00:00:00 and 23:59:59, and for today `lastTripEnd` is the time of the request. The real end of each trip is in `trips`. Nothing gives the start, the fuel or the position of a single trip.
+- **The distances add up.** On the 2025 car the 83 trips of four weeks add up to the change of the odometer (1015 km). On the 2021 and 2023 cars they add up to the daily summaries.
+- **Trips of 0 km** appear in the list now and then, and count in `tripsNumber`.
+- **Long ranges are cut without an error.** `trip-history` by day stops at the end of the month of `start`, and by month at the end of its year; `trips` stops one month after `start` (2021; the daily cut was also seen on the 2023 car). Split the requests at the month boundaries. The cut may not be the same everywhere. An `end` in the future is a 400 (`PastOrPresent`).
+- **There can be more than one summary for the same day.** The 2025 car returns two, with different `user` values. Most days they are equal, but on 4 of 24 days the second one missed trips (24.6 km instead of 199.5 on one day). The one with more trips matched the odometer. The order may not be guaranteed, so compare `tripsNumber` instead of taking the first.
+- **Yearly summary.** On the 2021 car the summary of the current year stopped in May while the monthly ones went on, for no known reason.
+
+### Differences between cars
+
+| | 2025 e-POWER | 2023 e-POWER | 2021 petrol |
+|---|---|---|---|
+| Service numbers | renumbered | older | older |
+| Doors, bonnet | yes | no usable reading (202 active, 27 and 2021 not) | yes |
+| Windows and lock of each door | yes | no usable reading | fields missing |
+| Tyre pressures | yes | yes | yes |
+| Warning lamps in `health-status` | 18 | at least 9 | 10 |
+| `v2/notifications/...` with `realm` and `langCode` | empty | not tried | the same 10 messages as the BFF |
+| `gfc_restrictions` | yes | not reported | 403 (98, 281 and 282 are not active) |
+| `vehicle-reminder-settings`, vehicle time zone, route plans | yes | not reported | 403 |
+| `energy-unit-cost` | yes | not reported | 404 |
+
+So treat every field as optional, and leave a missing one unknown.
+
+The 10 lamps of the 2021 car: `airbagWarning`, `absWarning`, `globalServWarning`, `globalStopWarning`, `tyrePressureWarning`, `brakeFluidWarning`, `oilPressureWarning`, `oilPressureSwitch`, `emergencyBrakingWarning`, `lampRequest`.
 
 ## The subscription store
 
