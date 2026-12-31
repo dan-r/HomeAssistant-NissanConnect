@@ -199,8 +199,12 @@ class StatisticsCoordinator(VehicleCoordinator):
         """Keep an empty list for no trips, but omit a period with only mismatched data."""
         if not data[key]:
             return
-        for summary in data[key]:
-            if getattr(summary, 'start', None) == start and getattr(summary, 'end', None) == end:
-                data[key] = [summary]
-                return
-        del data[key]
+        matching = [
+            summary for summary in data[key]
+            if getattr(summary, 'start', None) == start and getattr(summary, 'end', None) == end
+        ]
+        if matching:
+            # Some cars return a summary per user, and one can miss trips
+            data[key] = [max(matching, key=lambda summary: summary.trip_count)]
+        else:
+            del data[key]
